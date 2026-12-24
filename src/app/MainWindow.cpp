@@ -129,6 +129,29 @@ std::pair<double, double> shapeRamps(const Shape& shape, double length) {
     return { shape.in * length, shape.out * length };
 }
 
+/// An arrow with a small keyframe where it points to.
+QIcon jumpIcon(bool forward) {
+    QIcon result;
+    for (const auto& [mode, color] : { std::pair(QIcon::Normal, theme::kText), std::pair(QIcon::Disabled, QColor(0x55, 0x54, 0x60)) }) {
+        QPixmap pixmap(48, 48);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.scale(3, 3);
+        if (!forward) {
+            p.translate(16, 0);
+            p.scale(-1, 1);
+        }
+        p.setPen(QPen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolyline(QPolygonF{ { 1.5, 2.5 }, { 7, 8 }, { 1.5, 13.5 } });
+        p.setBrush(color);
+        p.drawPolygon(QPolygonF{ { 12, 5 }, { 15, 8 }, { 12, 11 }, { 9, 8 } });
+        p.end();
+        result.addPixmap(pixmap, mode);
+    }
+    return result;
+}
+
 QIcon keyframeIcon(bool add) {
     QIcon result;
     for (const auto& [mode, color] : { std::pair(QIcon::Normal, add ? theme::kText : theme::kWarning), std::pair(QIcon::Disabled, QColor(0x55, 0x54, 0x60)) }) {
@@ -305,8 +328,8 @@ QWidget* MainWindow::buildTransport() {
     connect(in, &QPushButton::clicked, this, [this] { setTrimPoint(true); });
     connect(out, &QPushButton::clicked, this, [this] { setTrimPoint(false); });
     connect(m_playButton, &QToolButton::clicked, this, &MainWindow::togglePlay);
-    connect(m_backButton, &QToolButton::clicked, this, [this] { stepFrames(-1); });
-    connect(m_forwardButton, &QToolButton::clicked, this, [this] { stepFrames(1); });
+    connect(m_backButton, &QToolButton::clicked, this, [this] { jumps() ? m_timeline->stepKeyframe(-1) : stepFrames(-1); });
+    connect(m_forwardButton, &QToolButton::clicked, this, [this] { jumps() ? m_timeline->stepKeyframe(1) : stepFrames(1); });
     connect(m_muteButton, &QToolButton::toggled, this, [this](bool on) {
         m_engine->setMuted(on);
         m_muteButton->setIcon(theme::icon(on ? theme::Muted : theme::Volume));
@@ -755,6 +778,7 @@ void MainWindow::dropEvent(QDropEvent* e) {
 // ---------------------------------------------------------------- settings
 
 bool MainWindow::curved() const { return m_speedMode->checkedId() == 1; }
+bool MainWindow::jumps() const { return curved() && !m_timeline->curve().marks().empty(); }
 
 /// The slider and the speed buttons act on the whole video, or on the part with the playhead.
 void MainWindow::speedChosen(double value) {
@@ -802,6 +826,18 @@ void MainWindow::updateSpeedControls() {
     }
     m_presets->setExclusive(true);
     m_speed->setEnabled(usable);
+
+    // The arrows go from keyframe to keyframe once there are any.
+    if (m_backButton->property("jumps") != QVariant(jumps())) {
+        const auto set = [this](QToolButton* b, const QIcon& icon, const QString& tip) {
+            b->setProperty("jumps", jumps());
+            b->setIcon(icon);
+            b->setToolTip(tip);
+            b->setAccessibleName(tip);
+        };
+        set(m_backButton, jumps() ? jumpIcon(false) : theme::icon(theme::StepBack), jumps() ? tr("Previous keyframe (Shift+K)") : tr("Previous frame (Left)"));
+        set(m_forwardButton, jumps() ? jumpIcon(true) : theme::icon(theme::StepForward), jumps() ? tr("Next keyframe (Ctrl+K)") : tr("Next frame (Right)"));
+    }
 
     const bool here = curve && m_timeline->keyframeAtPlayhead();
     if (m_keyframe->property("here") != QVariant(here)) {

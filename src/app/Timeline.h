@@ -67,7 +67,7 @@ public:
     void undo();
     void redo();
     void endEdit() { m_lastEdit.clear(); }      ///< the next change is an undo step of its own
-    void stepKeyframe(int direction);           ///< moves the playhead to the next one
+    void stepKeyframe(int direction);           ///< moves the playhead to the next one, or to the end of the trimmed range
 
     // Where things are drawn, also for tests.
     QPointF keyframePosition(int mark) const;

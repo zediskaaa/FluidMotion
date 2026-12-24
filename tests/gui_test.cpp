@@ -242,6 +242,19 @@ int main(int argc, char** argv) {
     check(curve().parts()[1].speed == 0.25, "undo takes back the slider");
     timeline->redo();
 
+    // The arrows beside Play
+    click(rulerAt(3));
+    auto* next = button(w, "Next keyframe (Ctrl+K)");
+    auto* previous = button(w, "Previous keyframe (Shift+K)");
+    const auto goes = [&](QAbstractButton* arrow, double to) {
+        arrow->click();
+        return waitFor([&] { return std::abs(last.sourceTime - to) < 0.05; }, 5000);
+    };
+    check(goes(next, b) && timeline->keyframeAtPlayhead() == 1, "the right arrow jumps to the next keyframe");
+    check(goes(previous, a) && timeline->keyframeAtPlayhead() == 0, "the left arrow jumps to the previous keyframe");
+    check(goes(previous, 0) && goes(next, a) && goes(next, b) && goes(next, total), "beyond the keyframes they go to the start and the end");
+    shot(w, "5a-arrows");
+
     // Clicking and dragging
     click(timeline->partCentre(1));
     check(timeline->activePart() == 1 && speedSlider->isEnabled(), "clicking a part makes it active");
@@ -301,6 +314,7 @@ int main(int argc, char** argv) {
     click(timeline->partCentre(1));
     timeline->removeActive();
     check(curve().marks().empty(), "Delete on the slow part removes it");
+    check(next->accessibleName() == "Next frame (Right)", "without keyframes the arrows step single frames again");
     mouse(timeline, QEvent::MouseButtonDblClick, timeline->partCentre(0), Qt::LeftButton, Qt::LeftButton);
     mouse(timeline, QEvent::MouseButtonRelease, timeline->partCentre(0), Qt::LeftButton, Qt::NoButton);
     check(curve().marks().size() == 1, "double-click places a keyframe");

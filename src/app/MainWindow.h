@@ -51,6 +51,7 @@ private:
     fm::InterpolationSettings interpolation() const;
     AVRational outputFps() const;
     bool curved() const;
+    bool jumps() const;                         ///< whether the arrows go to keyframes instead of frames
     void speedChosen(double value);
     void toggleKeyframe();
     void addSlowPart();

@@ -458,12 +458,12 @@ bool Timeline::removeActive() {
 
 void Timeline::stepKeyframe(int direction) {
     if (!m_ramp || m_drag != None) return;
-    std::optional<double> to;
+    double to = direction < 0 ? m_in : m_out;
     for (const double mark : m_curve.marks()) {
-        if (direction < 0 && mark < m_position - 0.005) to = mark;
-        if (direction > 0 && mark > m_position + 0.005 && !to) to = mark;
+        if (direction < 0 && mark < m_position - 0.005) to = std::max(to, mark);
+        if (direction > 0 && mark > m_position + 0.005) to = std::min(to, mark);
     }
-    if (to) emit seekRequested(*to);
+    emit seekRequested(to);
 }
 
 Timeline::Hit Timeline::hitTest(QPointF pt) const {
