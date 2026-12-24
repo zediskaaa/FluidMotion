@@ -574,9 +574,7 @@ QWidget* MainWindow::buildSettingsPage() {
     connect(m_shape, &QButtonGroup::idClicked, this, [this](int i) {
         if (const auto part = m_timeline->activePart()) {
             const auto [in, out] = shapeRamps(kShapes[i], m_timeline->curve().length(*part));
-            m_timeline->endEdit();
-            m_timeline->setRamps(in, out);
-            m_timeline->endEdit();
+            m_timeline->applyShape(in, out, kDefaultSpeed);
             updateSpeedControls();
         }
     });
@@ -817,7 +815,7 @@ void MainWindow::updateSpeedControls() {
     else if (speeds.marks().size() == 1) m_graph->showText(tr("Now go to where slow motion should end and press \u25C6+ again."));
     else m_graph->showText(tr("Normal speed outside of the keyframes.\n\nClick a part between two keyframes to change it."));
     const bool ramps = part && (m_graph->hasHandle(false) || m_graph->hasHandle(true));
-    m_shapeRow->setEnabled(ramps);
+    m_shapeRow->setEnabled(ramps || (part && value == 1));
     m_shape->setExclusive(false);
     for (int i = 0; i < int(std::size(kShapes)); ++i) {
         bool same = ramps;

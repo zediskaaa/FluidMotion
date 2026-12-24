@@ -59,6 +59,8 @@ public:
     void toggleKeyframe();                      ///< adds one at the playhead, or removes the one that is there
     void setSpeed(double speed);
     void setRamps(double in, double out);
+    /// Ramps in one step. A part still at normal speed is slowed down to `slow` first, or nothing would show.
+    void applyShape(double in, double out, double slow);
     void applyPreset(fm::SpeedPreset preset);
     bool addSlowPart(double speed);             ///< at the playhead; false if nothing runs at normal speed any more
     bool removeActive();                        ///< the keyframe at the playhead, or else the slow part

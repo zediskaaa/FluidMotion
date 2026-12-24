@@ -14,7 +14,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "${_vcpkg}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "vcpkg toolchain")
 endif()
 
-project(FluidMotion VERSION 1.5.0 LANGUAGES C CXX RC)
+project(FluidMotion VERSION 1.5.1 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
     message(FATAL_ERROR "FluidMotion is built with MSVC. Run scripts\\setup.ps1, then scripts\\build.ps1.")

@@ -274,6 +274,24 @@ int main(int argc, char** argv) {
     click(timeline->partCentre(0));
     check(!button(w, "Smooth")->isEnabled() && !speedSlider->isEnabled() && speedSlider->value() == 1000, "the speed outside of the keyframes cannot be changed");
 
+    // A shape alone is enough to slow a part down.
+    click(timeline->partCentre(1));
+    button(w, "1" + times)->click();
+    was = curve();
+    check(curve().parts()[1].speed == 1 && button(w, "Round")->isEnabled(), "shapes can be used on a part at normal speed");
+    for (const char* name : { "Smooth", "Round", "Instant", "Drop, then speed up", "Slow down, then snap back" }) {
+        button(w, name)->click();
+        const auto made = queued().map;
+        check(curve().parts()[1].speed == 0.25 && button(w, name)->isChecked() && std::abs(made.slowest() - 0.25) < 1e-6 && made.speedAt(curve().start(1) - 0.01) == 1 && made.speedAt(curve().end(1) + 0.01) == 1,
+              QString("%1 applies at once: slow between the keyframes, normal outside").arg(name));
+        timeline->undo();
+        check(curve() == was, "and is one undo step");
+    }
+    button(w, "0.5" + times)->click();
+    button(w, "Round")->click();
+    check(curve().parts()[1].speed == 0.5, "a speed that was chosen before is kept");
+    shot(w, "5d-shape");
+
     // Removing
     click(timeline->keyframePosition(0));
     check(timeline->keyframeAtPlayhead() == 0 && timeline->activePart() == 1, "clicking a keyframe goes there");

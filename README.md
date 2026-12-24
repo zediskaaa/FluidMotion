@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.5.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.5.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.5.1-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.5.1-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
@@ -29,7 +29,7 @@ Drop several files at once, or press **Batch**, to queue them all with the curre
 
 Only the part between the two keyframes changes. Add as many pairs as you like. What you change is always the part with the playhead; it is outlined under the timeline.
 
-- The graph shows that part. Drag its line up or down for the speed, and its yellow handles sideways to make the change more gradual or sudden. The buttons below it are ready-made shapes.
+- The graph shows that part. Drag its line up or down for the speed, and its yellow handles sideways to make the change more gradual or sudden. The buttons below it are ready-made shapes; on a part that is still at 1× they also slow it down to 0.25×.
 - Drag a keyframe to move it, or a slow part to move it whole. ◆+ turns into ◆− on a keyframe and removes it. Delete also removes a whole slow part.
 - **Add slow part** (S) does all three steps at the playhead. **Presets** replace everything with a ready-made pattern.
 - Ctrl+Z and Ctrl+Y undo and redo.

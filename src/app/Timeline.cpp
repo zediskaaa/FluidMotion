@@ -419,6 +419,15 @@ void Timeline::setRamps(double in, double out) {
     change(std::move(curve), "ramps");
 }
 
+void Timeline::applyShape(double in, double out, double slow) {
+    const auto part = activePart();
+    if (!part) return;
+    auto curve = m_curve;
+    if (curve.parts()[*part].speed == 1) curve.setSpeed(*part, slow);
+    curve.setRamps(*part, in, out);
+    change(std::move(curve));
+}
+
 void Timeline::applyPreset(SpeedPreset preset) {
     if (m_info.path.isEmpty()) return;
     change(SpeedCurve::preset(preset, m_info.duration, m_in, m_out));
