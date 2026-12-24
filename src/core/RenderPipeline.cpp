@@ -13,12 +13,15 @@ RenderPipeline::RenderPipeline(RenderRequest request) : m_request(std::move(requ
     m_reader = std::make_unique<VideoReader>(m_request.path, m_request.reader);
     m_usingHardware = m_reader->usingHardware();
     m_frameCount = frameCount(m_request.map, m_request.fps);
+    const auto evening = FrameFeed::optionsFor(m_request.interpolation, m_request.map, m_request.fps, m_reader->nominalFrameDuration());
+    m_feed = std::make_unique<FrameFeed>(*m_reader, evening);
 
     const int threads = m_request.threads > 0 ? m_request.threads : hardwareThreads();
     // A slot can pin an output frame plus its share of source frames and motion fields.
     const size_t luma = size_t(m_reader->width()) * m_reader->height() * (m_reader->layout().bits > 8 ? 2 : 1);
     const size_t perSlot = luma * 4 + 16'000'000;
-    const size_t budget = std::min<size_t>(physicalMemoryBytes() / 5, size_t(3) << 30);
+    size_t budget = std::min<size_t>(physicalMemoryBytes() / 5, size_t(3) << 30);
+    if (evening.even) budget -= std::min(budget / 2, luma * 3 / 2 * FrameFeed::kMaxHeld);
     m_window = std::clamp<size_t>(budget / perSlot, 6, size_t(threads) * 3);
 
     m_workers = std::make_unique<ThreadPool>(threads, m_request.background);
@@ -60,12 +63,12 @@ void RenderPipeline::finish(const std::shared_ptr<Slot>& slot, FramePtr frame) {
 void RenderPipeline::schedule() {
     const double step = av_q2d(av_inv_q(m_request.fps));
     const auto first = std::clamp<int64_t>(std::llround(m_request.startOutputTime / step), 0, m_frameCount - 1);
-    m_reader->seek(m_request.map.sourceAt(double(first) * step));
+    m_feed->seek(m_request.map.sourceAt(double(first) * step));
 
     auto pair = std::make_shared<Pair>();
-    pair->a = m_reader->next();
+    pair->a = m_feed->next();
     if (!pair->a) throw Error("No video frames could be decoded.");
-    pair->b = m_reader->next();
+    pair->b = m_feed->next();
     m_usingHardware = m_reader->usingHardware();
     bool analysing = false;
     const auto settings = m_request.interpolation;
@@ -76,8 +79,9 @@ void RenderPipeline::schedule() {
         while (pair->b && pair->b->pts <= source + 1e-6) {
             auto following = std::make_shared<Pair>();
             following->a = pair->b;
-            following->b = m_reader->next();
+            following->b = m_feed->next();
             pair = std::move(following);
+            if (pair->a->shotStart == 1) ++m_sceneCuts;
             analysing = false;
             if (m_cancelled) return;
         }
@@ -115,7 +119,7 @@ void RenderPipeline::schedule() {
                 if (m_cancelled) return;
                 try {
                     pair->motion = analysePair(*pair->a, *pair->b, settings);
-                    if (pair->motion.sceneCut) ++m_sceneCuts;
+                    if (pair->motion.sceneCut && pair->b->shotStart < 0) ++m_sceneCuts;
                 } catch (...) { fail(std::current_exception()); return; }
                 std::vector<std::function<void()>> ready;
                 {

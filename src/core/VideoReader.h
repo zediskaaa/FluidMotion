@@ -24,7 +24,7 @@ public:
     /// The next call to next() returns the frame on screen at `seconds`.
     void seek(double seconds);
     /// nullptr at the end of the stream.
-    FramePtr next();
+    std::shared_ptr<Frame> next();
 
     int width() const { return m_options.width; }
     int height() const { return m_options.height; }
@@ -37,7 +37,7 @@ private:
     AvFramePtr decodeRaw();              ///< next decoded frame with a valid pts, or null
     AvFramePtr decodeWithFallback();
     bool seekRaw(double seconds);
-    FramePtr convert(const AVFrame& raw, double pts);
+    std::shared_ptr<Frame> convert(const AVFrame& raw, double pts);
     double seconds(const AVFrame& f) const;
     static AVPixelFormat chooseFormat(AVCodecContext* ctx, const AVPixelFormat* formats);
 

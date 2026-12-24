@@ -214,6 +214,40 @@ static void testArtifacts() {
     const double with = psnr(interpolate(a, b, m, 0.5, on, pool)->plane[0](caption), truth->plane[0](caption));
     CHECK(with > without + 3, "caption: %.1f dB with artifact reduction, %.1f dB without", with, without);
     CHECK(interpolate(a, b, m, 0.0, on, pool) == a && interpolate(a, b, m, 1.0, on, pool) == b, "source frames pass through unchanged");
+    // A flickering light crossing a flat background, while a flare lights up elsewhere. The background is
+    // identical before and after the object passes, which must not punch holes into it.
+    const auto flat = [&](double cx, double flare, double light) {
+        auto f = pool.acquire(960, 540, { 8, 1, 1 });
+        cv::Mat img(540, 960, CV_32F, cv::Scalar(30));
+        cv::ellipse(img, cv::Point(int(cx), 200), { 16, 10 }, 20, 0, 360, cv::Scalar(light), -1, cv::LINE_AA);
+        for (int y = 0; y < 540 && flare > 0; ++y)
+            for (int x = 500; x < 960; ++x) img.at<float>(y, x) += float(flare * std::exp(-(std::pow(x - 740., 2) + std::pow(y - 380., 2)) / 9000));
+        img.convertTo(f->plane[0], CV_8U);
+        f->plane[1].setTo(128);
+        f->plane[2].setTo(128);
+        return f;
+    };
+    for (const auto& [name, mode] : kModes) {
+        if (mode == InterpolationMode::Blend || mode == InterpolationMode::Repeat) continue;
+        for (const auto q : { Quality::Fast, Quality::Balanced }) {
+            InterpolationSettings s = on;
+            s.mode = mode;
+            s.quality = q;
+            s.artifactReduction = 100;
+            s.sceneDetection = false;
+            const FramePtr p0 = flat(200, 0, 230), p1 = flat(236, 200, 212);
+            const auto out = interpolate(p0, p1, analysePair(*p0, *p1, s), 0.5, s, pool);
+            double darkest = 0;
+            cv::minMaxLoc(out->plane[0](cv::Rect(212, 196, 12, 8)), &darkest);
+            const cv::Rect around(160, 150, 116, 100), glow(560, 240, 380, 280);
+            const double body = psnr(out->plane[0](around), flat(218, 0, 221)->plane[0](around));
+            cv::Mat half;
+            cv::addWeighted(p0->plane[0], 0.5, p1->plane[0], 0.5, 0, half);
+            const double flare = psnr(out->plane[0](glow), half(glow));
+            CHECK(darkest > 200 && body > 24, "%s q%d: moving object has no holes (darkest %.0f, %.1f dB)", name, int(q), darkest, body);
+            CHECK(flare > 24, "%s q%d: a flare fades in without tearing (%.1f dB)", name, int(q), flare);
+        }
+    }
     const FramePtr same = scene.render(0.2, pool);
     const auto still = analysePair(*a, *same, on);
     CHECK(psnr(interpolate(a, same, still, 0.5, on, pool)->plane[0], a->plane[0]) > 55, "identical frames stay identical");
@@ -331,6 +365,107 @@ static void testExport() {
     CHECK(!finished && QDir(dir.path()).entryList({ "*cancelled*" }).isEmpty(), "cancelled export removes its temporary file");
 }
 
+/// Film with 24 pictures per second in a 30 fps file: every fifth frame is a repeat.
+static void testEvenMotion() {
+    QTemporaryDir dir;
+    const QString src = dir.filePath("pulldown.mp4");
+    const int kCut = 63;            // 30 fps frame that starts the second shot
+    const Scene one(640, 360, 5, 90, 200), two(640, 360, 99, 120, 160);
+    {
+        FramePool pool;
+        EncoderSettings es;
+        es.choice = EncoderChoice::Software;
+        es.speed = EncodeSpeed::Fast;
+        EncoderInput in;
+        in.width = 640; in.height = 360; in.fps = { 30, 1 };
+        in.color.space = AVCOL_SPC_BT709;
+        Encoder enc(src, es, in);
+        for (int i = 0; i < 120; ++i) enc.writeVideo((i < kCut ? one : two).render((i * 4 / 5) / 24.0, pool));
+        enc.finish();
+    }
+    // Timestamps: without repeats, evenly spaced, at most one frame away from the original.
+    VideoReaderOptions o;
+    VideoReader reader(src, o);
+    const auto collect = [&](double from) {
+        FrameFeed feed(reader, {});
+        feed.seek(from);
+        std::vector<std::pair<double, int>> out;
+        while (const auto f = feed.next()) out.push_back({ f->pts, f->shotStart });
+        return out;
+    };
+    const auto all = collect(0);
+    CHECK(all.size() == 96, "24 fps in 30 fps: %zu of 120 frames kept, 96 are unique", all.size());
+    double shortest = 1, longest = 0, drift = 0, gap = 1;
+    int cuts = 0;
+    for (size_t i = 1; i < all.size(); ++i) {
+        const double step = all[i].first - all[i - 1].first;
+        if (all[i].second == 1) {
+            ++cuts;
+            gap = step;
+            CHECK(std::abs(all[i].first - kCut / 30.0) < 0.002, "the cut stays where it was (%.4f s)", all[i].first);
+            continue;
+        }
+        drift = std::max(drift, std::abs(all[i].first - std::ceil(i * 1.25) / 30));
+        shortest = std::min(shortest, step);
+        longest = std::max(longest, step);
+    }
+    CHECK(cuts == 1 && gap < 0.001, "no frozen gap at the cut (%.4f s)", gap);
+    CHECK(shortest > 0.75 / 24 && longest < 1.35 / 24, "steps between %.1f and %.1f ms, ideal 41.7 ms", shortest * 1000, longest * 1000);
+    CHECK(drift < 1.6 / 30, "at most %.1f ms away from the original time", drift * 1000);
+    double worst = 0;
+    for (double from : { 0.7, 1.5, 3.1 }) {
+        const auto part = collect(from);
+        const size_t skipped = all.size() - part.size();
+        for (size_t i = 0; i < part.size(); ++i) worst = std::max(worst, std::abs(part[i].first - all[skipped + i].first));
+        CHECK(part[0].first <= from + 1e-6 && part[1].first > from, "seeking to %.1f s lands on the frame shown there", from);
+    }
+    CHECK(worst < 0.004, "times after a seek agree within %.2f ms", worst * 1000);
+
+    // Rendered result: the picture has to keep moving in every single frame.
+    for (const auto mode : { InterpolationMode::OpticalFlow, InterpolationMode::MotionCompensated }) {
+        RenderRequest q;
+        q.path = src;
+        q.map = TimeMap::constant(0.5, 3.5, 0.2);
+        q.fps = { 60, 1 };
+        q.interpolation.mode = mode;
+        RenderPipeline pipeline(q);
+        RenderedFrame f;
+        FramePtr previous;
+        std::vector<double> moved;
+        while (pipeline.next(f)) {
+            if (previous) moved.push_back(cv::norm(f.frame->plane[0], previous->plane[0], cv::NORM_L1) / f.frame->plane[0].total());
+            previous = f.frame;
+        }
+        auto sorted = moved;
+        std::sort(sorted.begin(), sorted.end());
+        const double median = sorted[sorted.size() / 2];
+        const auto stopped = std::count_if(moved.begin(), moved.end(), [&](double m) { return m < 0.3 * median; });
+        CHECK(stopped == 0, "%s at 0.2x: %lld of %zu output frames stand still", mode == InterpolationMode::OpticalFlow ? "flow" : "block", (long long)stopped, moved.size());
+    }
+
+    // Footage without repeats is not touched, and neither is a real pause.
+    const QString plain = dir.filePath("plain.mp4");
+    {
+        FramePool pool;
+        EncoderSettings es;
+        es.choice = EncoderChoice::Software;
+        es.speed = EncodeSpeed::Fast;
+        EncoderInput in;
+        in.width = 640; in.height = 360; in.fps = { 30, 1 };
+        in.color.space = AVCOL_SPC_BT709;
+        Encoder enc(plain, es, in);
+        for (int i = 0; i < 90; ++i) enc.writeVideo(one.render((i < 40 ? i : i < 60 ? 40 : i - 20) / 30.0, pool));
+        enc.finish();
+    }
+    VideoReader second(plain, o);
+    FrameFeed feed(second, {});
+    feed.seek(0);
+    int n = 0;
+    double off = 0;
+    while (const auto f = feed.next()) off = std::max(off, std::abs(f->pts - n++ / 30.0));
+    CHECK(n == 90 && off < 1e-3, "clip with a real pause keeps all %d of 90 frames and times", n);
+}
+
 static void testFormats() {
     QTemporaryDir dir;
     struct Case { const char* name; VideoCodec codec; const char* ext; int bits; int w, h; AVRational fps; };
@@ -399,7 +534,7 @@ int main(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
     const std::map<std::string, std::function<void()>> tests{
         { "timemap", testTimeMap }, { "interpolation", testInterpolation }, { "artifacts", testArtifacts },
-        { "scenecuts", testSceneCuts }, { "reader", testReader }, { "export", testExport }, { "formats", testFormats } };
+        { "scenecuts", testSceneCuts }, { "evenmotion", testEvenMotion }, { "reader", testReader }, { "export", testExport }, { "formats", testFormats } };
     for (const auto& [name, run] : tests) {
         if (argc > 1 && name != argv[1]) continue;
         std::printf("[%s]\n", name.c_str());

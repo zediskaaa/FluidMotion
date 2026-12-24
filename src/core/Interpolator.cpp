@@ -147,18 +147,19 @@ void normaliseAndFill(cv::Mat& acc, cv::Mat& v) {
 }
 
 /// Projects vectors along themselves to time t. `cell` is the size of an accumulator cell in pixels.
-void splat(const cv::Mat& flow, const cv::Mat& hidden, float t, float sign, int cell, cv::Mat& acc) {
+void splat(const cv::Mat& flow, const cv::Mat& hidden, const cv::Mat& doubt, float t, float sign, int cell, cv::Mat& acc) {
     const int w = acc.cols, h = acc.rows;
     const float scale = 1.f / float(cell), centre = 0.5f * scale - 0.5f;
     for (int y = cell / 2; y < flow.rows; y += cell) {
         const auto* f = flow.ptr<cv::Vec2f>(y);
         const auto* hid = hidden.ptr<float>(y);
+        const auto* dbt = doubt.ptr<float>(y);
         for (int x = cell / 2; x < flow.cols; x += cell) {
             const float px = (float(x) + t * f[x][0]) * scale + centre, py = (float(y) + t * f[x][1]) * scale + centre;
             const float bx = std::floor(px), by = std::floor(py);
             const int ix = int(bx), iy = int(by);
             if (ix < 0 || iy < 0 || ix + 1 >= w || iy + 1 >= h) continue;
-            const float conf = 1.f - 0.98f * hid[x];
+            const float conf = (1.f - 0.98f * hid[x]) * (1.f - 0.995f * dbt[x]);
             const float vx = sign * f[x][0], vy = sign * f[x][1];
             const float fx = px - bx, fy = py - by;
             auto* r0 = acc.ptr<cv::Vec3f>(iy) + ix;
@@ -172,27 +173,131 @@ void splat(const cv::Mat& flow, const cv::Mat& hidden, float t, float sign, int 
     }
 }
 
-/// Captions, logos and HUDs do not move with the picture below them, but smooth motion fields drag
-/// them along. Wherever standing still explains both frames clearly better, stand still.
-void pinStillTexture(const PairMotion& m, float t, cv::Mat& field) {
-    cv::Mat moving(field.size(), CV_32F), still;
-    cv::absdiff(m.gray0, m.gray1, still);
-    still.convertTo(still, CV_32F);
-    for (int y = 0; y < field.rows; ++y) {
-        const auto* v = field.ptr<cv::Vec2f>(y);
-        auto* r = moving.ptr<float>(y);
-        for (int x = 0; x < field.cols; ++x)
-            r[x] = std::abs(sampleGray(m.gray0, float(x) - t * v[x][0], float(y) - t * v[x][1]) -
-                            sampleGray(m.gray1, float(x) + (1 - t) * v[x][0], float(y) + (1 - t) * v[x][1]));
+/// The picture without its local brightness, so that a flare cannot be matched by moving light around.
+cv::Mat detailOf(const cv::Mat& gray) {
+    cv::Mat base, detail;
+    cv::blur(gray, base, { 15, 15 });
+    cv::addWeighted(gray, 1, base, -1, 128, detail);
+    return detail;
+}
+
+/// Replaces vectors of `flow` by those of `steady` unless they match the picture clearly better.
+void keepSteadier(const cv::Mat& from, const cv::Mat& to, const cv::Mat& steady, cv::Mat& flow) {
+    const auto errorOf = [&](const cv::Mat& f) {
+        cv::Mat e(from.size(), CV_32F);
+        for (int y = 0; y < from.rows; ++y) {
+            const auto* v = f.ptr<cv::Vec2f>(y);
+            const auto* g = from.ptr(y);
+            auto* o = e.ptr<float>(y);
+            for (int x = 0; x < from.cols; ++x) o[x] = std::abs(float(g[x]) - sampleGray(to, float(x) + v[x][0], float(y) + v[x][1]));
+        }
+        cv::blur(e, e, { 9, 9 });
+        return e;
+    };
+    const cv::Mat own = errorOf(flow), other = errorOf(steady);
+    cv::Mat better(from.size(), CV_8U);
+    for (int y = 0; y < from.rows; ++y)
+        for (int x = 0; x < from.cols; ++x) better.at<uchar>(y, x) = own.at<float>(y, x) * 1.3f + 3 < other.at<float>(y, x) ? 255 : 0;
+    cv::morphologyEx(better, better, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_ELLIPSE, { 7, 7 }));
+    steady.copyTo(flow, better == 0);
+    medianFilter(flow);
+}
+
+/// Regions where following the motion does not lead to a similar pixel: explosions, flares, objects
+/// that are too fast to track. Warping them tears the picture apart, so they get dissolved instead.
+cv::Mat doubtMask(const cv::Mat& from, const cv::Mat& to, const cv::Mat& flow, const cv::Mat& hidden) {
+    cv::Mat doubt(from.size(), CV_32F);
+    for (int y = 0; y < from.rows; ++y) {
+        const auto* f = flow.ptr<cv::Vec2f>(y);
+        const auto* hid = hidden.ptr<float>(y);
+        const auto* g = from.ptr(y);
+        auto* d = doubt.ptr<float>(y);
+        for (int x = 0; x < from.cols; ++x) {
+            const float tx = float(x) + f[x][0], ty = float(y) + f[x][1];
+            if (tx < 0 || ty < 0 || tx > float(to.cols - 1) || ty > float(to.rows - 1)) { d[x] = 0; continue; }
+            const float error = std::abs(float(g[x]) - sampleGray(to, tx, ty));
+            d[x] = std::max(hid[x] * smoothstep(8.f, 24.f, error), smoothstep(30.f, 60.f, error));
+        }
     }
-    cv::blur(moving, moving, { 3, 3 });
+    // Isolated pixels are edges and noise. Regions count, with a soft border around them.
+    const int size = std::max(5, std::min(from.cols, from.rows) / 36) | 1;
+    cv::blur(doubt, doubt, { size, size });
+    for (int y = 0; y < doubt.rows; ++y) {
+        auto* d = doubt.ptr<float>(y);
+        for (int x = 0; x < doubt.cols; ++x) d[x] = smoothstep(0.12f, 0.45f, d[x]);
+    }
+    cv::blur(doubt, doubt, { size, size });
+    return doubt;
+}
+
+/// Detail that is at the same place in both frames. Flat areas do not count: a moving object crosses
+/// them between the frames, and they would show through as holes.
+cv::Mat fixedDetail(const cv::Mat& a, const cv::Mat& b) {
+    const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_RECT, { 5, 5 });
+    cv::Mat change, contrast, other, still;
+    cv::absdiff(a, b, change);
+    cv::blur(change, change, { 3, 3 });
+    cv::morphologyEx(a, contrast, cv::MORPH_GRADIENT, kernel);
+    cv::morphologyEx(b, other, cv::MORPH_GRADIENT, kernel);
+    cv::min(contrast, other, contrast);
+    still = (change < 8) & (contrast > 60);
+    // Letters and logos are clusters. Keep those only, then cover their immediate surroundings.
+    cv::Mat density;
+    cv::blur(still, density, { 9, 9 });
+    still = still & (density > 90);
+    cv::dilate(still, still, kernel);
+    return still;
+}
+
+/// Captions, logos and HUDs do not move with the picture below them, but smooth motion fields drag
+/// them along. Wherever standing still explains such detail clearly better, stand still.
+void pinStillTexture(const PairMotion& m, cv::Mat& field, cv::Mat& from0, cv::Mat& from1, cv::Mat& residual) {
+    cv::Mat moving, still;
+    cv::absdiff(m.gray0, m.gray1, still);
+    cv::blur(residual, moving, { 3, 3 });
     cv::blur(still, still, { 3, 3 });
     for (int y = 0; y < field.rows; ++y) {
         auto* v = field.ptr<cv::Vec2f>(y);
-        const auto *r = moving.ptr<float>(y), *s = still.ptr<float>(y);
-        for (int x = 0; x < field.cols; ++x)
-            if (2 * s[x] + 4 < r[x]) v[x] = { 0, 0 };
+        const auto *r = moving.ptr(y), *s = still.ptr(y), *fixed = m.fixed.ptr(y);
+        for (int x = 0; x < field.cols; ++x) {
+            if (!fixed[x] || 2 * s[x] + 4 >= r[x]) continue;
+            v[x] = { 0, 0 };
+            from0.at<cv::Vec2f>(y, x) = from1.at<cv::Vec2f>(y, x) = { float(x), float(y) };
+            residual.at<uchar>(y, x) = uchar(std::abs(m.gray0.at<uchar>(y, x) - m.gray1.at<uchar>(y, x)));
+        }
     }
+}
+
+/// Positions in both frames that meet at time t when following the field.
+void sourcePositions(const cv::Mat& field, float t, cv::Mat& from0, cv::Mat& from1) {
+    from0.create(field.size(), CV_32FC2);
+    from1.create(field.size(), CV_32FC2);
+    for (int y = 0; y < field.rows; ++y) {
+        const float* v = field.ptr<float>(y);
+        float *p0 = from0.ptr<float>(y), *p1 = from1.ptr<float>(y);
+        const float fy = float(y), rest = 1 - t;
+        for (int x = 0; x < field.cols; ++x) {
+            const float fx = float(x), vx = v[2 * x], vy = v[2 * x + 1];
+            p0[2 * x] = fx - t * vx;
+            p0[2 * x + 1] = fy - t * vy;
+            p1[2 * x] = fx + rest * vx;
+            p1[2 * x + 1] = fy + rest * vy;
+        }
+    }
+}
+
+/// Buffers reused between frames. Windows hands out large blocks page by page, which would take
+/// longer than the calculations on them.
+struct Scratch {
+    cv::Mat acc, field, share, from0, from1, moved0, moved1, gone0, gone1, residual;
+};
+Scratch& scratch() {
+    thread_local Scratch s;
+    return s;
+}
+
+void sample(const cv::Mat& image, const cv::Mat& positions, cv::Mat& out) {
+    cv::remap(image, out, positions, cv::noArray(), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
 }
 
 /// Builds the motion field at time t and the per-pixel share of the second frame.
@@ -200,36 +305,39 @@ void intermediateField(const PairMotion& m, float t, int artifactReduction, cv::
     const int w = m.gray0.cols, h = m.gray0.rows;
     // Dense flow carries no detail below two analysis pixels, so a half-size grid loses nothing.
     const int cell = std::min(w, h) >= 480 ? 2 : 1;
-    cv::Mat acc = cv::Mat::zeros((h + cell - 1) / cell, (w + cell - 1) / cell, CV_32FC3);
-    splat(m.flow01, m.hidden0, t, 1.f, cell, acc);
-    splat(m.flow10, m.hidden1, 1 - t, -1.f, cell, acc);
-    normaliseAndFill(acc, field);
-    if (cell > 1) cv::resize(field, field, { w, h }, 0, 0, cv::INTER_LINEAR);
+    Scratch& buffers = scratch();
+    cv::Mat &acc = buffers.acc, &from0 = buffers.from0, &from1 = buffers.from1, &moved0 = buffers.moved0, &moved1 = buffers.moved1;
+    cv::Mat &gone0 = buffers.gone0, &gone1 = buffers.gone1, &residual = buffers.residual;
+    acc.create((h + cell - 1) / cell, (w + cell - 1) / cell, CV_32FC3);
+    acc.setTo(0);
+    splat(m.flow01, m.hidden0, m.doubt0, t, 1.f, cell, acc);
+    splat(m.flow10, m.hidden1, m.doubt1, 1 - t, -1.f, cell, acc);
+    cv::Mat coarse;
+    normaliseAndFill(acc, cell > 1 ? coarse : field);
+    if (cell > 1) cv::resize(coarse, field, { w, h }, 0, 0, cv::INTER_LINEAR);
 
     const float strength = float(artifactReduction) / 100.f;
-    if (strength > 0) pinStillTexture(m, t, field);
-    cv::Mat residual(h, w, CV_32F);
+    sourcePositions(field, t, from0, from1);
+    if (strength > 0) {
+        sample(m.gray0, from0, moved0);
+        sample(m.gray1, from1, moved1);
+        cv::absdiff(moved0, moved1, residual);
+        if (cv::countNonZero(m.fixed) > 0) pinStillTexture(m, field, from0, from1, residual);
+    }
+    sample(m.hidden0, from0, gone0);
+    sample(m.hidden1, from1, gone1);
     share.create(h, w, CV_32F);
+    const float right = float(w), bottom = float(h);
     for (int y = 0; y < h; ++y) {
-        auto* v = field.ptr<cv::Vec2f>(y);
+        const float *p0 = from0.ptr<float>(y), *p1 = from1.ptr<float>(y);
+        const auto *g0 = gone0.ptr<float>(y), *g1 = gone1.ptr<float>(y);
         auto* p = share.ptr<float>(y);
-        auto* r = residual.ptr<float>(y);
+        const auto inside = [&](const float* at) { return (at[0] > -1.f) & (at[1] > -1.f) & (at[0] < right) & (at[1] < bottom); };
         for (int x = 0; x < w; ++x) {
-            const float x0 = float(x) - t * v[x][0], y0 = float(y) - t * v[x][1];
-            const float x1 = float(x) + (1 - t) * v[x][0], y1 = float(y) + (1 - t) * v[x][1];
-            const auto inside = [&](float a, float b) {
-                return a > -1.f && b > -1.f && a < float(w) && b < float(h);
-            };
-            const auto hidden = [&](const cv::Mat& mask, float a, float b) {
-                return mask.at<float>(std::clamp(cvRound(b), 0, h - 1), std::clamp(cvRound(a), 0, w - 1));
-            };
             // A pixel of frame 0 that disappears is only visible in frame 0, and the reverse.
-            float w0 = (1 - t) * (1 - 0.98f * hidden(m.hidden1, x1, y1));
-            float w1 = t * (1 - 0.98f * hidden(m.hidden0, x0, y0));
-            if (!inside(x0, y0)) w0 *= 0.001f;
-            if (!inside(x1, y1)) w1 *= 0.001f;
+            const float w0 = (1 - t) * (1 - 0.98f * g1[x]) * (inside(p0 + 2 * x) ? 1.f : 0.001f);
+            const float w1 = t * (1 - 0.98f * g0[x]) * (inside(p1 + 2 * x) ? 1.f : 0.001f);
             p[x] = w1 / std::max(w0 + w1, 1e-9f);
-            r[x] = std::abs(sampleGray(m.gray0, x0, y0) - sampleGray(m.gray1, x1, y1));
         }
     }
 
@@ -237,17 +345,23 @@ void intermediateField(const PairMotion& m, float t, int artifactReduction, cv::
         // Where the two warped frames still disagree, mixing them shows a double image. Lean
         // towards the more trustworthy one instead.
         cv::blur(residual, residual, { 5, 5 });
-        const float half = 0.5f - 0.42f * strength;
+        const float half = 0.5f - 0.25f * strength;
         for (int y = 0; y < h; ++y) {
             auto* p = share.ptr<float>(y);
-            const auto* r = residual.ptr<float>(y);
+            const auto* r = residual.ptr(y);
             for (int x = 0; x < w; ++x) {
+                if (r[x] <= 6) continue;
                 const float k = strength * smoothstep(6.f, 24.f, r[x]);
                 p[x] += k * (smoothstep(0.5f - half, 0.5f + half, p[x]) - p[x]);
             }
         }
     }
     cv::blur(share, share, { 3, 3 });
+    for (int y = 0; y < h; ++y) {
+        auto* p = share.ptr<float>(y);
+        const auto *d0 = m.doubt0.ptr<float>(y), *d1 = m.doubt1.ptr<float>(y);
+        for (int x = 0; x < w; ++x) p[x] += std::max(d0[x], d1[x]) * (t - p[x]);
+    }
 }
 
 /// dst = a + (b - a) * w / 256
@@ -299,7 +413,7 @@ void warpPlane(const cv::Mat& a, const cv::Mat& b, const cv::Mat& field, const c
 
     cv::Mat map0(kStrip, w, CV_32FC2), map1(kStrip, w, CV_32FC2), warped0, warped1;
     std::vector<int16_t> weight(size_t(w) * kStrip);
-    std::vector<cv::Vec3f> row(fw);
+    std::vector<float> row(size_t(fw) * 3);
     const bool deep = dst.depth() == CV_16U;
     // OpenCV clips cubic overshoot to 16 bits, not to the 10 bits actually in use.
     const bool clip10 = deep && filter != cv::INTER_LINEAR;
@@ -312,19 +426,25 @@ void warpPlane(const cv::Mat& a, const cv::Mat& b, const cv::Mat& field, const c
             const int iy = std::min(int(p), std::max(fh - 2, 0));
             const float fy = p - float(iy);
             const int iy1 = std::min(iy + 1, fh - 1);
-            const auto *v0 = field.ptr<cv::Vec2f>(iy), *v1 = field.ptr<cv::Vec2f>(iy1);
+            const float *v0 = field.ptr<float>(iy), *v1 = field.ptr<float>(iy1);
             const auto *s0 = share.ptr<float>(iy), *s1 = share.ptr<float>(iy1);
-            for (int x = 0; x < fw; ++x)
-                row[x] = { (v0[x][0] + fy * (v1[x][0] - v0[x][0])) * sx,
-                           (v0[x][1] + fy * (v1[x][1] - v0[x][1])) * sy, (s0[x] + fy * (s1[x] - s0[x])) * 256.f };
-            auto *m0 = map0.ptr<cv::Vec2f>(r), *m1 = map1.ptr<cv::Vec2f>(r);
+            for (int x = 0; x < fw; ++x) {
+                row[3 * x] = (v0[2 * x] + fy * (v1[2 * x] - v0[2 * x])) * sx;
+                row[3 * x + 1] = (v0[2 * x + 1] + fy * (v1[2 * x + 1] - v0[2 * x + 1])) * sy;
+                row[3 * x + 2] = (s0[x] + fy * (s1[x] - s0[x])) * 256.f;
+            }
+            float *m0 = map0.ptr<float>(r), *m1 = map1.ptr<float>(r);
+            const float rest = 1 - t, py = float(y);
             auto* wr = weight.data() + size_t(r) * w;
             for (int x = 0; x < w; ++x) {
-                const auto &l = row[ix[x]], &n = row[std::min(ix[x] + 1, fw - 1)];
+                const float *l = row.data() + 3 * ix[x], *n = row.data() + 3 * std::min(ix[x] + 1, fw - 1);
                 const float f = fx[x];
                 const float vx = l[0] + f * (n[0] - l[0]), vy = l[1] + f * (n[1] - l[1]);
-                m0[x] = { float(x) - t * vx, float(y) - t * vy };
-                m1[x] = { float(x) + (1 - t) * vx, float(y) + (1 - t) * vy };
+                const float px = float(x);
+                m0[2 * x] = px - t * vx;
+                m0[2 * x + 1] = py - t * vy;
+                m1[2 * x] = px + rest * vx;
+                m1[2 * x + 1] = py + rest * vy;
                 wr[x] = int16_t(l[2] + f * (n[2] - l[2]) + 0.5f);
             }
         }
@@ -403,7 +523,10 @@ PairMotion analysePair(const Frame& a, const Frame& b, const InterpolationSettin
     if (s.mode == InterpolationMode::Repeat) return m;
     m.gray0 = analysisLuma(a, s.quality);
     m.gray1 = analysisLuma(b, s.quality);
-    if (s.sceneDetection) {
+    if (s.sceneDetection && b.shotStart >= 0) {
+        m.sceneCut = b.shotStart == 1;     // already decided while reading
+        if (m.sceneCut) return m;
+    } else if (s.sceneDetection) {
         m.cutScore = sceneCutScore(m.gray0, m.gray1);
         m.sceneCut = m.cutScore >= sceneCutThreshold(s.sceneSensitivity);
         if (m.sceneCut) return m;
@@ -418,11 +541,30 @@ PairMotion analysePair(const Frame& a, const Frame& b, const InterpolationSettin
         thread_local BlockMatcher matcher;
         matcher.estimate(m.gray0, m.gray1, m.flow01);
         matcher.estimate(m.gray1, m.gray0, m.flow10);
+        // Blocks follow large jumps, but guess in flat areas, where a wrong guess tears the picture.
+        // Dense flow is the steady one, so blocks have to be clearly better to be used.
+        cv::Mat dense01, dense10;
+        denseFlow(m.gray0, m.gray1, s, dense01, dense10);
+        const cv::Mat detail0 = detailOf(m.gray0), detail1 = detailOf(m.gray1);
+        keepSteadier(detail0, detail1, dense01, m.flow01);
+        keepSteadier(detail1, detail0, dense10, m.flow10);
     }
     const double bad0 = hiddenMask(m.flow01, m.flow10, m.hidden0);
     const double bad1 = hiddenMask(m.flow10, m.flow01, m.hidden1);
+    m.doubt0 = doubtMask(m.gray0, m.gray1, m.flow01, m.hidden0);
+    m.doubt1 = doubtMask(m.gray1, m.gray0, m.flow10, m.hidden1);
+    m.fixed = fixedDetail(m.gray0, m.gray1);
     m.inconsistency = 0.5 * (bad0 + bad1);
     m.reliable = m.inconsistency < 0.65;
+    if (!m.reliable && s.mode == InterpolationMode::MotionCompensated) {
+        // Blocks lose track of very fast or deforming motion. Dense flow often still follows it, and
+        // moving pictures look far better than a crossfade.
+        InterpolationSettings dense = s;
+        dense.mode = InterpolationMode::OpticalFlow;
+        dense.sceneDetection = false;
+        PairMotion other = analysePair(a, b, dense);
+        if (other.inconsistency < m.inconsistency) return other;
+    }
     return m;
 }
 
@@ -445,12 +587,11 @@ FramePtr interpolate(const FramePtr& a, const FramePtr& b, const PairMotion& mot
         return out;
     }
 
-    cv::Mat field, share;
+    auto &field = scratch().field, &share = scratch().share;
     intermediateField(motion, float(t), s.artifactReduction, field, share);
     // Cubic sampling keeps synthesised frames as sharp as the originals between them.
-    const int filter = s.quality == Quality::Fast ? cv::INTER_LINEAR : cv::INTER_CUBIC;
     for (int p = 0; p < 3; ++p)
-        warpPlane(a->plane[p], b->plane[p], field, share, float(t), p == 0 ? filter : int(cv::INTER_LINEAR), out->plane[p]);
+        warpPlane(a->plane[p], b->plane[p], field, share, float(t), p == 0 ? cv::INTER_CUBIC : cv::INTER_LINEAR, out->plane[p]);
     return out;
 }
 

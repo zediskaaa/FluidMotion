@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.0.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.0.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.1.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.1.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
@@ -78,12 +78,13 @@ In VS Code, install the recommended extensions. Ctrl+Shift+B builds, F5 debugs, 
 
 1. `VideoReader` decodes on the GPU (D3D11VA) or CPU into planar YUV at 8 or 10 bits. Working in YUV avoids colour conversion losses.
 2. `TimeMap` converts each output time to a source time. Speed is piecewise linear, so the integral and its inverse are exact and nothing drifts. Source frames are located by their real timestamps, so variable-frame-rate video works.
-3. `sceneCutScore` combines a histogram difference with the part of the change that motion cannot explain. Frames are never interpolated across a cut.
-4. `analysePair` estimates motion in both directions and marks pixels whose forward and backward vectors disagree as hidden.
-5. `interpolate` projects both motion fields to the wanted moment, fills the gaps, and warps both frames there. Areas visible in only one frame are taken from that frame. Where the two still disagree, artifact reduction favours the more reliable one instead of showing a double image, and it pins unchanged texture such as captions.
-6. `AudioStretcher` reads audio through the same `TimeMap`, so sound follows the picture through ramps.
+3. `FrameFeed` prepares the source for slow motion. It drops repeated frames (24 fps film in a 30 fps file repeats every fifth) and spreads the rest evenly, because each repeat would become a visible stop. Around a cut it stretches the neighbouring frames instead of freezing the last one. Timestamps move by less than two source frames and never accumulate. Real pauses and *Frame repetition* are left untouched.
+4. `sceneCutScore` combines a histogram difference with the part of the change that motion cannot explain. Frames are never interpolated across a cut.
+5. `analysePair` estimates motion in both directions and marks pixels whose forward and backward vectors disagree as hidden. It also marks regions that motion cannot explain, such as flares and explosions. Those are dissolved instead of warped.
+6. `interpolate` projects both motion fields to the wanted moment, fills the gaps, and warps both frames there. Areas visible in only one frame are taken from that frame. Where the two still disagree, artifact reduction favours the more reliable one instead of showing a double image, and it pins detail that stays in place, such as captions.
+7. `AudioStretcher` reads audio through the same `TimeMap`, so sound follows the picture through ramps.
 
-`RenderPipeline` spreads this work over all cores and limits the frames in flight by memory. `Encoder` writes to a temporary name that becomes the final file only when the export succeeds. The result is then measured with ffprobe and compared with what was requested.
+`RenderPipeline` spreads this work over all cores and limits the frames in flight by memory. `Encoder` writes to a temporary name that becomes the final file only when the export succeeds. The result is then measured with ffprobe and compared with what was requested. When the computer is too busy for a 60 fps preview, the preview lowers its own frame rate; exports are not affected.
 
 ## Measured
 

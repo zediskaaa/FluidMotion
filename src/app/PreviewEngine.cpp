@@ -111,6 +111,8 @@ void PreviewEngine::showFrame(double sourceTime) {
 
 void PreviewEngine::stillLoop() {
     std::unique_ptr<VideoReader> reader;
+    std::unique_ptr<FrameFeed> feed;
+    std::optional<FrameFeed::Options> feedOptions;
     QString path;
     bool hardware = true;
     FramePtr a, b;
@@ -138,6 +140,7 @@ void PreviewEngine::stillLoop() {
         };
         try {
             if (r.path != path || hardware != r.settings.hardwareDecoding) {
+                feed.reset();
                 reader.reset();
                 a = b = nullptr;
                 motionSettings.reset();
@@ -147,20 +150,27 @@ void PreviewEngine::stillLoop() {
                 reader = std::make_unique<VideoReader>(path, previewReader(r.size, hardware));
             }
             if (!reader) continue;
+            // Same preparation as the export, so a paused frame is the frame that gets rendered.
+            const auto options = FrameFeed::optionsFor(r.settings.interpolation, r.settings.map, r.settings.fps, reader->nominalFrameDuration());
+            if (!feed || !feedOptions || *feedOptions != options) {
+                feed = std::make_unique<FrameFeed>(*reader, options);
+                feedOptions = options;
+                a = b = nullptr;
+            }
             const double s = std::max(0.0, r.sourceTime);
             const bool inside = a && s >= a->pts - 1e-6 && (!b || s < b->pts);
             if (!inside) {
                 motionSettings.reset();
                 // Decoding forward a little is cheaper than a seek.
                 if (!a || !b || s < a->pts || s > b->pts + 0.7) {
-                    reader->seek(s);
-                    a = reader->next();
-                    b = a ? reader->next() : nullptr;
+                    feed->seek(s);
+                    a = feed->next();
+                    b = a ? feed->next() : nullptr;
                 }
                 while (b && b->pts <= s + 1e-6) {
                     if (superseded()) break;
                     a = b;
-                    b = reader->next();
+                    b = feed->next();
                 }
                 if (b && b->pts <= s + 1e-6) continue;   // a newer request is waiting
             }
@@ -182,6 +192,7 @@ void PreviewEngine::stillLoop() {
             out.sourceTime = s;
             if (!superseded()) deliver(std::move(out));
         } catch (const std::exception& e) {
+            feed.reset();
             reader.reset();
             path.clear();
             emit failed(QString::fromUtf8(e.what()));
@@ -221,9 +232,28 @@ void PreviewEngine::pause() {
 }
 
 void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
-    using Clock = std::chrono::steady_clock;
     const int generation = m_playGeneration;
     bool ended = false;
+    // Fewer frames at an even pace look better than all of them with stops.
+    while (!m_stopPlayback && !ended) {
+        const bool mayRetry = av_q2d(r.settings.fps) > 40 || r.settings.interpolation.quality != Quality::Fast;
+        const auto resume = playPass(r, withAudio, mayRetry, ended);
+        if (!resume) break;
+        if (av_q2d(r.settings.fps) > 40) r.settings.fps.den *= 2;
+        else r.settings.interpolation.quality = Quality::Fast;
+        r.sourceTime = *resume;
+    }
+    if (ended)
+        QMetaObject::invokeMethod(this, [this, generation] {
+            if (generation != m_playGeneration) return;
+            pause();
+            emit reachedEnd();
+        }, Qt::QueuedConnection);
+}
+
+std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAudio, bool mayRetry, bool& ended) {
+    using Clock = std::chrono::steady_clock;
+    std::optional<double> resume;
     try {
         const double startTime = r.settings.map.outputAt(r.sourceTime);
         RenderRequest request;
@@ -233,14 +263,17 @@ void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
         request.interpolation = r.settings.interpolation;
         request.reader = previewReader(r.size, r.settings.hardwareDecoding);
         request.startOutputTime = startTime;
+        request.background = false;     // somebody is watching
         RenderPipeline pipeline(request);
 
         struct Ready { PreviewFrame frame; double time; };
         std::mutex mutex;
         std::condition_variable changed;
         std::deque<Ready> ready;
-        bool finished = false;
+        bool finished = false, leaving = false;
         std::exception_ptr error;
+        int produced = 0;               // guarded by mutex, like ready
+        Clock::time_point firstProduced;
         constexpr size_t kBuffered = 12, kResume = 6;
 
         std::thread producer([&] {
@@ -256,7 +289,9 @@ void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
                     }
                     Ready item{ { f.frame == f.original ? lastImage : processed.convert(*f.frame), lastImage, f.sourceTime }, f.outputTime };
                     std::unique_lock lock(mutex);
-                    changed.wait(lock, [&] { return m_stopPlayback || ready.size() < kBuffered; });
+                    changed.wait(lock, [&] { return m_stopPlayback || leaving || ready.size() < kBuffered; });
+                    if (leaving) break;
+                    if (!produced++) firstProduced = Clock::now();
                     ready.push_back(std::move(item));
                     changed.notify_all();
                 }
@@ -291,6 +326,8 @@ void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
         bool running = false;
         double elapsed = 0;
         auto resumed = Clock::now();
+        int stops = 0;
+        double shown = r.sourceTime;
         const auto clock = [&] {
             if (haveAudio) return startTime + audio.playedSeconds();
             return startTime + elapsed + (running ? std::chrono::duration<double>(Clock::now() - resumed).count() : 0);
@@ -307,6 +344,11 @@ void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
             std::unique_lock lock(mutex);
             const size_t needed = running ? 1 : kResume;
             if (ready.size() < needed && !finished) {
+                if (running && mayRetry) {
+                    // One slow moment is no reason to change anything, a rate that is too low is.
+                    const double busy = std::chrono::duration<double>(Clock::now() - firstProduced).count();
+                    if (++stops >= 3 || produced - 1 < 0.95 * busy * av_q2d(r.settings.fps)) { resume = shown; break; }
+                }
                 setRunning(false);
                 changed.wait_for(lock, std::chrono::milliseconds(20));
                 continue;
@@ -325,12 +367,14 @@ void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
             ready.pop_front();
             changed.notify_all();
             lock.unlock();
+            shown = frame.sourceTime;
             deliver(std::move(frame));
         }
         {
             // The producer may be waiting for room or for the pipeline.
             std::lock_guard lock(mutex);
-            if (!ended) m_stopPlayback = true;
+            leaving = true;
+            if (!ended && !resume) m_stopPlayback = true;
             changed.notify_all();
         }
         pipeline.cancel();
@@ -340,11 +384,7 @@ void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
     } catch (const std::exception& e) {
         emit failed(QString::fromUtf8(e.what()));
         ended = true;
+        resume.reset();
     }
-    if (ended)
-        QMetaObject::invokeMethod(this, [this, generation] {
-            if (generation != m_playGeneration) return;
-            pause();
-            emit reachedEnd();
-        }, Qt::QueuedConnection);
+    return resume;
 }

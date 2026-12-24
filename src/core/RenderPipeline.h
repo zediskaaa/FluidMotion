@@ -1,4 +1,5 @@
 #pragma once
+#include "FrameFeed.h"
 #include "Interpolator.h"
 #include "ThreadPool.h"
 #include "TimeMap.h"
@@ -62,6 +63,7 @@ private:
 
     RenderRequest m_request;
     std::unique_ptr<VideoReader> m_reader;
+    std::unique_ptr<FrameFeed> m_feed;
     FramePool m_pool{ 16 };
     int64_t m_frameCount = 0;
     size_t m_window = 8;

@@ -58,6 +58,9 @@ private:
     };
     void stillLoop();
     void playLoop(StillRequest request, bool withAudio);
+    /// Plays until the end or a stop. Returns the source time to continue from at a lower rate when
+    /// this computer cannot keep up.
+    std::optional<double> playPass(const StillRequest& r, bool withAudio, bool mayRetry, bool& ended);
     void deliver(PreviewFrame frame);
     static QSize previewSize(const fm::MediaInfo& info);
 

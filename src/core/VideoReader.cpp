@@ -215,7 +215,7 @@ void VideoReader::seek(double target) {
     }
 }
 
-FramePtr VideoReader::next() {
+std::shared_ptr<Frame> VideoReader::next() {
     for (;;) {
         AvFramePtr raw;
         if (!m_pending.empty()) {
@@ -232,7 +232,7 @@ FramePtr VideoReader::next() {
     }
 }
 
-FramePtr VideoReader::convert(const AVFrame& raw, double pts) {
+std::shared_ptr<Frame> VideoReader::convert(const AVFrame& raw, double pts) {
     const bool sideways = m_rotation % 180;
     const int w = sideways ? m_options.height : m_options.width;
     const int h = sideways ? m_options.width : m_options.height;
@@ -268,6 +268,7 @@ FramePtr VideoReader::convert(const AVFrame& raw, double pts) {
         frame = upright;
     }
     frame->pts = pts;
+    frame->shotStart = -1;   // recycled frames keep old values
     frame->color.range = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
     frame->color.space = rgb ? AVCOL_SPC_BT709 : raw.colorspace;
     frame->color.primaries = raw.color_primaries;

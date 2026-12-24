@@ -810,7 +810,12 @@ void MainWindow::saveSettings() const {
 
 void MainWindow::restoreSettings() {
     m_restoring = true;
-    const QSettings s;
+    QSettings s;
+    // Version 1.1 changed what gives the smoothest result, so older picture settings start over once.
+    if (s.value("defaults", 1).toInt() < 2) {
+        for (const char* key : { "speed", "mode", "quality", "artifacts", "sceneDetection", "sceneSensitivity", "smoothRamp", "fps", "encodeQuality", "gpuFlow" }) s.remove(key);
+        s.setValue("defaults", 2);
+    }
     const auto combo = [&](QComboBox* c, const char* key) {
         const int i = s.value(key, c->currentIndex()).toInt();
         if (i >= 0 && i < c->count()) c->setCurrentIndex(i);

@@ -44,6 +44,7 @@ struct Frame {
     PixelLayout layout;
     ColorInfo color;
     double pts = 0;         ///< seconds, relative to the first video frame
+    int shotStart = -1;     ///< 1 when this frame starts a new shot, 0 when not, -1 when unknown
     cv::Mat plane[3];
 
     size_t bytes() const;

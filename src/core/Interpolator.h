@@ -13,6 +13,8 @@ struct PairMotion {
     cv::Mat gray0, gray1;         ///< 8-bit luma at analysis resolution
     cv::Mat flow01, flow10;       ///< CV_32FC2 displacement in analysis pixels
     cv::Mat hidden0, hidden1;     ///< CV_32F, 1 where a pixel has no counterpart in the other frame
+    cv::Mat doubt0, doubt1;       ///< CV_32F, 1 in regions where the motion explains nothing
+    cv::Mat fixed;                ///< CV_8U, set on detail that stays in place, such as captions
 };
 
 /// Estimates motion between a and b. Thread-safe.
