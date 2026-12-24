@@ -1,19 +1,14 @@
 #pragma once
-#include <utility>
 #include <vector>
 
 namespace fm {
 
-/// Cubic Bezier easing from (0,0) to (1,1), as in motion graphics tools. Handles set by hand are 0 to 1,
-/// so the curve never runs backwards in time and never leaves the two speeds it connects. Halves of a
-/// split curve keep that property, although their handles may lie outside.
+/// Cubic Bezier easing from (0,0) to (1,1), as in motion graphics tools. All four values are 0 to 1,
+/// so the curve never runs backwards in time and never leaves the two speeds it connects.
 struct Ease {
     double x1 = 0.45, y1 = 0, x2 = 0.55, y2 = 1;
 
     double at(double x) const;                  ///< eased progress at the given fraction of time
-    std::pair<Ease, Ease> split(double x) const;        ///< the same curve as two, joined at the given fraction of time
-    /// Undoes split: one curve for two that meet at the given fractions of time and progress.
-    static Ease join(const Ease& first, const Ease& second, double x, double y);
     bool operator==(const Ease&) const = default;
 };
 inline constexpr Ease kEaseLinear{ 1.0 / 3, 1.0 / 3, 2.0 / 3, 2.0 / 3 }, kEaseSmooth{}, kEaseIn{ 0.5, 0, 0.8, 0.6 },

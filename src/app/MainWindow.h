@@ -6,7 +6,7 @@
 
 #include <QMainWindow>
 
-class EaseGraph;
+class PartGraph;
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
@@ -52,6 +52,7 @@ private:
     AVRational outputFps() const;
     bool curved() const;
     void speedChosen(double value);
+    void toggleKeyframe();
     void addSlowPart();
     void updateSpeedControls();
     bool automatic() const;
@@ -87,8 +88,8 @@ private:
     int m_openGeneration = 0;
 
     QLabel *m_fileLabel, *m_timeLabel, *m_speedLabel, *m_summary, *m_encoderNote;
-    QButtonGroup *m_viewModes, *m_quality, *m_tabs, *m_presets, *m_control, *m_speedMode, *m_ease;
-    QToolButton *m_playButton, *m_backButton, *m_forwardButton, *m_muteButton;
+    QButtonGroup *m_viewModes, *m_quality, *m_tabs, *m_presets, *m_control, *m_speedMode, *m_shape;
+    QToolButton *m_playButton, *m_backButton, *m_forwardButton, *m_muteButton, *m_keyframe;
     QStackedWidget* m_pages;
     QPushButton* m_queueTab;
     QSlider *m_speed, *m_artifacts, *m_sceneSensitivity, *m_encodeQuality;
@@ -99,9 +100,8 @@ private:
     QLabel *m_autoNote, *m_fewFrames;
     QPushButton* m_reset;
     QLabel *m_artifactsValue, *m_qualityValue;
-    QWidget *m_custom, *m_customAdvanced, *m_curvePanel, *m_speedModeRow, *m_easeRow;
-    QPushButton *m_addSlow, *m_keyframe;
-    QToolButton *m_previousKey, *m_nextKey;
-    EaseGraph* m_easeGraph;
+    QWidget *m_custom, *m_customAdvanced, *m_curvePanel, *m_speedModeRow, *m_shapeRow;
+    QPushButton* m_addSlow;
+    PartGraph* m_graph;
     QWidget *m_advanced, *m_interpolationOptions, *m_transport;
 };

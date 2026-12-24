@@ -1,6 +1,6 @@
 // Drives the real main window: every control must reach the preview or the exported file.
 // Usage: gui_test <clip> <screenshot folder>
-#include "EaseGraph.h"
+#include "PartGraph.h"
 #include "MainWindow.h"
 #include "Theme.h"
 
@@ -170,10 +170,9 @@ int main(int argc, char** argv) {
     button(w, "Customize")->click();
     check(method->isVisible(), "Customize shows the details");
     method->setCurrentIndex(3);
-    button(w, "Curve")->click();
+    button(w, "Keyframes")->click();
     button(w, "Reset")->click();
-    check(button(w, "Auto")->isChecked() && !method->isVisible() && method->currentIndex() == 0 && button(w, "0.25" + times)->isChecked() && !button(w, "Curve")->isChecked() && !button(w, "Reset")->isEnabled(), "Reset brings back Auto at 0.25x");
-    timeline->setKeys({});
+    check(button(w, "Auto")->isChecked() && !method->isVisible() && method->currentIndex() == 0 && button(w, "0.25" + times)->isChecked() && !button(w, "Keyframes")->isChecked() && !button(w, "Reset")->isEnabled(), "Reset brings back Auto at 0.25x");
     waitFor([&] { return !queue->isBusy(); }, 15000);
     size_t earlier = queue->jobs().size();
     auto lastAuto = queue->jobs().back().id;
@@ -201,102 +200,106 @@ int main(int argc, char** argv) {
     }
 
     // Speed curve
-    const auto keys = [&]() -> const std::vector<SpeedKey>& { return timeline->keys(); };
+    const auto curve = [&]() -> const SpeedCurve& { return timeline->curve(); };
     const auto queued = [&] { button(w, "Add to queue")->click(); const auto j = queue->jobs().back(); queue->cancel(j.id); return j.settings; };
-    const auto middle = [&](int part) { return timeline->partCentre(part); };
-    auto* graph = w.findChild<EaseGraph*>();
+    auto* graph = w.findChild<PartGraph*>();
+    auto* key = button(w, "Add a keyframe at the playhead (K)");
     const auto preset = [&](const QString& name) { for (auto* a : w.findChildren<QAction*>()) if (a->text() == name) return a->trigger(); check(false, "preset " + name); };
     const auto click = [&](QPointF p) {
         mouse(timeline, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
         mouse(timeline, QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
     };
+    const double total = curve().duration();
+    const auto rulerAt = [&](double t) { return QPointF(14 + (width - 28) * t / total, 10); };
     const size_t jobsBefore = queue->jobs().size();
-    button(w, "Curve")->click();
+    button(w, "Keyframes")->click();
     settle(100);
-    check(keys().size() == 6 && timeline->selectedSpeed() == 0.25 && timeline->height() > 170, "Curve shows keyframes with a slow part in the middle, selected");
-    shot(w, "5-curve");
-    button(w, "0.5" + times)->click();
-    check(keys()[2].speed == 0.5 && keys()[3].speed == 0.5 && keys()[0].speed == 1, "a speed button changes only the selected part");
-    speedSlider->setValue(speedSlider->minimum() + 300);
-    check(keys()[2].speed < 0.2 && keys()[2].speed == keys()[3].speed, QString("so does the slider: %1").arg(keys()[2].speed));
-    auto was = keys();
-    drag(timeline, middle(2), middle(2) + QPointF(60, 3));
-    const double by = keys()[2].time - was[2].time;
-    check(by > 0.05 && std::abs(keys()[1].time - was[1].time - by) < 1e-9 && std::abs(keys()[4].time - was[4].time - by) < 1e-9 && keys()[2].speed == was[2].speed && keys()[5] == was[5], "dragging it sideways moves it with its ramps");
-    was = keys();
-    drag(timeline, timeline->keyframePosition(3), timeline->keyframePosition(3) + QPointF(-25, -20));
-    check(keys()[3].time < was[3].time && keys()[3].speed == was[3].speed && keys()[2] == was[2] && keys()[4] == was[4], "dragging a keyframe moves only that keyframe in time");
-    timeline->undo();
-    check(keys() == was, "undo takes back a whole drag");
-    timeline->redo();
-    check(!(keys() == was), "redo brings it back");
-    timeline->undo();
-    click(middle(1));
-    check(!timeline->selectedSpeed() && !speedSlider->isEnabled() && timeline->ease() == kEaseSmooth, "a ramp can be selected");
-    was = keys();
-    drag(graph, graph->handlePosition(false), graph->handlePosition(false) + QPointF(30, 40));
-    check(keys()[1].ease.x1 > was[1].ease.x1 && keys()[1].ease.y1 > 0.1 && keys()[1].ease.x2 == was[1].ease.x2 && keys()[3] == was[3] && !button(w, "Smooth")->isChecked(), "dragging a handle in the graph bends that part only");
-    timeline->undo();
-    check(keys() == was, "undo takes back the whole handle drag");
-    timeline->redo();
-    click(middle(1));
-    shot(w, "5b-handles");
-    button(w, "Sharp")->click();
-    check(keys()[1].ease == kEaseSharp && keys()[3].ease == kEaseSmooth && button(w, "Sharp")->isChecked(), "an easing button shapes the selected ramp");
-    timeline->clearSelection();
-    button(w, "Linear")->click();
-    check(keys()[1].ease == kEaseLinear && keys()[3].ease == kEaseLinear, "without a selection it shapes every part");
-    was = keys();
-    const QPointF on = middle(4);
-    mouse(timeline, QEvent::MouseButtonDblClick, on, Qt::LeftButton, Qt::LeftButton);
-    mouse(timeline, QEvent::MouseButtonRelease, on, Qt::LeftButton, Qt::NoButton);
-    check(keys().size() == 7 && std::abs(keys()[5].speed - 1) < 1e-9 && button(w, QString(QChar(0x25C6)) + "  Remove keyframe")->isEnabled(), "double-click adds a keyframe there");
-    button(w, QString(QChar(0x25C6)) + "  Remove keyframe")->click();
-    check(keys() == was, "the button removes it again");
-    button(w, "Smooth")->click();
-    was = keys();
-    click({ timeline->partCentre(1).x() + 9, 10 });
-    button(w, QString(QChar(0x25C6)) + "  Add keyframe")->click();
-    double bent = 0;
-    for (int i = 0; i <= 500; ++i) { const double s = was.back().time * i / 500, v = TimeMap::speedFromKeys(was, s); bent = std::max(bent, std::abs(TimeMap::speedFromKeys(keys(), s) - v) / v); }
-    check(keys().size() == 7 && bent < 0.001, QString("a keyframe inside a ramp leaves the motion as it was, off by %1").arg(bent));
-    shot(w, "5d-keyframe");
-    button(w, "Previous keyframe (Shift+K)")->click();
-    const double wanted = keys()[1].time;
-    check(waitFor([&] { return std::abs(last.sourceTime - wanted) < 0.06; }, 5000) && timeline->selectedSpeed() == 1, "the arrows go from keyframe to keyframe");
-    timeline->undo();
-    check(keys() == was, "undo removes the added keyframe");
-    click({ timeline->partCentre(1).x() + 9, 10 });
-    timeline->toggleKeyframe();
-    timeline->toggleKeyframe();
-    const Ease shape = was[1].ease, after = keys()[1].ease;
-    check(keys().size() == was.size() && std::abs(shape.x1 - after.x1) + std::abs(shape.y1 - after.y1) + std::abs(shape.x2 - after.x2) + std::abs(shape.y2 - after.y2) < 1e-6, "adding and removing a keyframe leaves the shape as it was");
+    check(curve().marks().empty() && !speedSlider->isEnabled() && timeline->height() > 160, "Keyframes starts without any keyframes");
+    check(std::abs(queued().map.duration() - total) < 1e-9, "and leaves the video at normal speed");
+    shot(w, "5-keyframes-empty");
+    button(w, "Constant")->click();
 
-    {
-        const auto job = queued().map;
-        double off = 0;
-        for (int i = 0; i <= 100; ++i) { const double s = job.outPoint() * i / 100; off = std::max(off, std::abs(job.speedAt(s) - TimeMap::speedFromKeys(keys(), s))); }
-        check(off < 0.01 && job.speedAt(0.01) == 1, QString("the export runs at the speeds in the graph, off by %1").arg(off));
-    }
-    click(middle(2));
-    timeline->removeSelected();
-    check(std::all_of(keys().begin(), keys().end(), [](const SpeedKey& k) { return k.speed == 1; }), "Delete on the slow part brings back normal speed");
-    mouse(timeline, QEvent::MouseButtonPress, { width * 0.3, 10 }, Qt::LeftButton, Qt::LeftButton);
-    mouse(timeline, QEvent::MouseButtonRelease, { width * 0.3, 10 }, Qt::LeftButton, Qt::NoButton);
+    // The way it is meant to be used: start, end, speed.
+    click(rulerAt(2));
+    key->click();
+    settle(100);
+    check(button(w, "Keyframes")->isChecked() && curve().marks().size() == 1 && timeline->keyframeAtPlayhead(), "the keyframe button places one at the playhead and opens Keyframes");
+    check(!speedSlider->isEnabled(), "one keyframe alone cannot slow down the rest");
+    click(rulerAt(5));
+    key->click();
+    check(curve().marks().size() == 2 && timeline->activePart() == 1, "after the second one, the part between them is active");
+    button(w, "0.25" + times)->click();
+    check(curve().parts()[0].speed == 1 && curve().parts()[1].speed == 0.25 && curve().parts()[2].speed == 1, "a speed button changes only the part between them");
+    timeline->endEdit();        // as pressing the slider with the mouse does
+    speedSlider->setValue(160);
+    const double chosen = curve().parts()[1].speed;
+    const auto map = queued().map;
+    const double a = curve().marks()[0], b = curve().marks()[1];
+    check(chosen < 0.09 && std::abs(map.outputAt(a) - a) < 1e-6 && std::abs(map.duration() - map.outputAt(b) - (total - b)) < 1e-6 && std::abs(map.speedAt((a + b) / 2) - chosen) < 1e-6,
+          QString("the export is %1x between the keyframes and normal before and after").arg(chosen));
+    shot(w, "5a-two-keyframes");
+    timeline->undo();
+    check(curve().parts()[1].speed == 0.25, "undo takes back the slider");
+    timeline->redo();
+
+    // Clicking and dragging
+    click(timeline->partCentre(1));
+    check(timeline->activePart() == 1 && speedSlider->isEnabled(), "clicking a part makes it active");
+    auto was = curve();
+    drag(timeline, timeline->partCentre(1), timeline->partCentre(1) + QPointF(60, 3));
+    const double by = curve().marks()[0] - was.marks()[0];
+    check(by > 0.05 && std::abs(curve().marks()[1] - was.marks()[1] - by) < 1e-9 && curve().parts() == was.parts() && timeline->activePart() == 1, "dragging the slow part moves it whole");
+    timeline->undo();
+    check(curve() == was, "undo takes back a whole drag");
+    drag(timeline, timeline->keyframePosition(1), timeline->keyframePosition(1) + QPointF(-25, -20));
+    check(curve().marks()[1] < was.marks()[1] && curve().marks()[0] == was.marks()[0] && curve().parts() == was.parts(), "dragging a keyframe moves only that one");
+    timeline->undo();
+    click(timeline->partCentre(1));
+
+    // The graph of the part
+    was = curve();
+    drag(graph, { graph->width() / 2.0, graph->handlePosition(false).y() }, { graph->width() / 2.0, graph->handlePosition(false).y() - 50 });
+    check(curve().parts()[1].speed > was.parts()[1].speed * 1.5 && curve().parts()[0].speed == 1 && curve().parts()[2].speed == 1, "dragging the line in the graph sets the speed");
+    const double rampOut = curve().ramps(1).second;
+    drag(graph, graph->handlePosition(false), graph->handlePosition(false) + QPointF(50, 0));
+    check(curve().ramps(1).first > 0.5 && std::abs(curve().ramps(1).second - rampOut) < 1e-9, "dragging a handle makes the change more gradual");
+    shot(w, "5b-graph");
+    button(w, "Instant")->click();
+    check(curve().ramps(1) == std::pair(0.0, 0.0) && button(w, "Instant")->isChecked(), "Instant switches at the keyframes");
+    button(w, "Round")->click();
+    shot(w, "5c-round");
+    button(w, "Drop, then speed up")->click();
+    check(curve().ramps(1).first == 0 && curve().ramps(1).second > 1, "shapes can differ at both ends");
+    button(w, "Smooth")->click();
+    click(timeline->partCentre(0));
+    check(!button(w, "Smooth")->isEnabled() && !speedSlider->isEnabled() && speedSlider->value() == 1000, "the speed outside of the keyframes cannot be changed");
+
+    // Removing
+    click(timeline->keyframePosition(0));
+    check(timeline->keyframeAtPlayhead() == 0 && timeline->activePart() == 1, "clicking a keyframe goes there");
+    key->click();
+    check(curve().marks().size() == 1 && curve().parts()[0].speed == 1 && curve().parts()[1].speed == 1, "removing a keyframe never spreads slow motion");
+    timeline->undo();
+    click(timeline->partCentre(1));
+    timeline->removeActive();
+    check(curve().marks().empty(), "Delete on the slow part removes it");
+    mouse(timeline, QEvent::MouseButtonDblClick, timeline->partCentre(0), Qt::LeftButton, Qt::LeftButton);
+    mouse(timeline, QEvent::MouseButtonRelease, timeline->partCentre(0), Qt::LeftButton, Qt::NoButton);
+    check(curve().marks().size() == 1, "double-click places a keyframe");
+    timeline->undo();
+    click(rulerAt(3));
     button(w, "Add slow part")->click();
-    const double added = timeline->selectedSpeed() == 0.25 ? keys().back().time * (0.3 * width - 14) / (width - 28) : -1;
-    check(TimeMap::speedFromKeys(keys(), added) == 0.25, QString("Add slow part slows the moment at the playhead (%1 s)").arg(added));
+    check(timeline->activePart() == 1 && curve().parts()[1].speed == 0.25 && curve().start(1) < 2.9 && curve().end(1) > 3.1, "Add slow part slows the moment at the playhead");
     for (const char* name : { "Hero", "Bullet", "Montage", "Pulse", "Slow start", "Slow end" }) {
         preset(name);
-        shot(w, QString("5c-") + name);
+        check(timeline->activePart() && curve().parts()[*timeline->activePart()].speed < 1, QString("preset %1, ready to adjust").arg(name));
+        shot(w, QString("5e-") + name);
     }
-    check(keys().back().speed == 0.2, "presets replace the curve");
     preset("Montage");
 
     // The preview must follow the curve: normal speed in one part, slow in the other.
     const auto measure = [&](double from, double seconds) {
-        const double x = timeline->keyframePosition(0).x() + (timeline->keyframePosition(int(keys().size()) - 1).x() - timeline->keyframePosition(0).x()) * from / keys().back().time;
-        click({ x, 10 });
+        click(rulerAt(from));
         settle(300);
         const int start = shown;
         button(w, "Play (Space)")->click();
@@ -311,7 +314,7 @@ int main(int argc, char** argv) {
     };
     queued();
     measure(0.02, 1.5);
-    measure(keys()[2].time, 2.0);
+    measure(curve().start(1) + 0.7, 2.0);
     waitFor([&] { return !queue->isBusy(); }, 15000);
     earlier += queue->jobs().size() - jobsBefore;       // left out of the checks below
     lastAuto = queue->jobs().back().id;
@@ -375,19 +378,21 @@ int main(int argc, char** argv) {
     w.resize(860, 560);
     button(w, "Settings")->click();
     shot(w, "9-minimum-size");
-    button(w, "Curve")->click();
+    button(w, "Keyframes")->click();
     settle(100);
     shot(w, "9b-minimum-size-curve");
     w.resize(1320, 840);
-    // Many keyframes close together, as in a beat edit.
-    std::vector<SpeedKey> many;
-    const double at[] = { 0, .098, .12, .187, .21, .227, .242, .25, .278, .293, .3, .345, .348, .379, .409, .412, .454, .457, .495, .5, .525, .545, .567 };
-    const double v[] = { 1, 1, .25, .25, 1, .28, 1, .25, 1, .27, 1, .22, 1, .14, 1, .15, 1, .15, 1, .14, .25, 1, .23 };
-    for (int i = 0; i < int(std::size(at)); ++i) many.push_back({ at[i] * 9.18, v[i] });
-    timeline->setTrim(0, 9.18);
-    timeline->setKeys(many);
+    // Many short slow parts, as in a beat edit
+    SpeedCurve many(total);
+    for (int i = 0; i < 9; ++i) {
+        many.addMark(0.5 + i * 0.7);
+        many.addMark(0.9 + i * 0.7);
+        many.setSpeed(2 * i + 1, i % 2 ? 0.25 : 0.1);
+    }
+    timeline->setTrim(0, total);
+    timeline->setCurve(many);
     settle(100);
-    click(timeline->partCentre(10));
+    click(timeline->partCentre(5));
     shot(w, "9c-many");
     for (auto* m : w.findChildren<QMenu*>()) if (m->actions().size() == 6) m->grab().save(QDir(g_shots).filePath("9d-menu.png"));
 

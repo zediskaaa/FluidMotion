@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.4.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.4.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.5.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.5.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
@@ -21,15 +21,20 @@ Neither the installer nor the program is code-signed, so Windows SmartScreen may
 
 Drop several files at once, or press **Batch**, to queue them all with the current settings. In Auto each video gets its own.
 
-**Speed curves.** Choose *Curve* to mix normal speed and slow motion in one video. A lane with keyframes (◆) opens under the timeline. It is grey at normal speed and more purple the slower it gets.
+**Keyframes.** Slow down one moment and leave the rest at normal speed:
 
-- Start from **Presets**, or put the playhead on a moment and press **Add slow part** (S).
-- **Add keyframe** (K) marks the playhead without changing the motion; the arrows beside it go from keyframe to keyframe. Double-clicking the lane also adds one.
-- Click a keyframe or a slow part, then set its speed with the slider or the speed buttons. Drag a keyframe to move it, or a slow part to move it together with its ramps. Delete removes the selection.
-- Click between two keyframes with different speeds to open the graph of that part alone. Drag its two yellow handles, or pick linear, smooth, ease in, ease out or sharp. With nothing selected, these buttons shape all parts.
+1. Put the playhead where slow motion should start and press **◆+** beside the volume button, or K.
+2. Do the same where it should end.
+3. Choose the speed.
+
+Only the part between the two keyframes changes. Add as many pairs as you like. What you change is always the part with the playhead; it is outlined under the timeline.
+
+- The graph shows that part. Drag its line up or down for the speed, and its yellow handles sideways to make the change more gradual or sudden. The buttons below it are ready-made shapes.
+- Drag a keyframe to move it, or a slow part to move it whole. ◆+ turns into ◆− on a keyframe and removes it. Delete also removes a whole slow part.
+- **Add slow part** (S) does all three steps at the playhead. **Presets** replace everything with a ready-made pattern.
 - Ctrl+Z and Ctrl+Y undo and redo.
 
-1× is the fastest speed; the curve does not speed video up. In a batch, the curve is stretched to the length of each video.
+1× is the fastest speed; video is not sped up. In a batch, the keyframes are stretched to the length of each video.
 
 **Comparing.** *Wipe* puts the original and the processed picture on either side of a line you can drag. *Side by side* shows both in full. The original side holds each source frame, which is what slow motion looks like without interpolation.
 
@@ -44,7 +49,7 @@ Drop several files at once, or press **Batch**, to queue them all with the curre
 | K | Add or remove a keyframe at the playhead |
 | Shift+K / Ctrl+K | Previous or next keyframe |
 | S | Add a slow part at the playhead |
-| Delete | Remove the selected keyframe or slow part |
+| Delete | Remove the keyframe or slow part at the playhead |
 | Ctrl+Z / Ctrl+Y | Undo or redo changes to the speed curve |
 | Ctrl+E | Export |
 | Wheel, Shift+wheel | Zoom or pan the timeline |
@@ -91,7 +96,7 @@ In VS Code, install the recommended extensions. Ctrl+Shift+B builds, F5 debugs, 
 ### How a frame is made
 
 1. `VideoReader` decodes on the GPU (D3D11VA) or CPU into planar YUV at 8 or 10 bits. Working in YUV avoids colour conversion losses.
-2. `TimeMap` converts each output time to a source time. A curve is a cubic Bézier between each pair of points, on a logarithmic speed axis. It is cut into short pieces of linear speed, whose integral and inverse are exact, so nothing drifts. Source frames are located by their real timestamps, so variable-frame-rate video works.
+2. `TimeMap` converts each output time to a source time. `SpeedCurve` holds the keyframes and turns them into ramps that lie inside the slower of two neighbouring parts. Each ramp is a cubic Bézier on a logarithmic speed axis, cut into short pieces of linear speed, whose integral and inverse are exact, so nothing drifts. Source frames are located by their real timestamps, so variable-frame-rate video works.
 3. `FrameFeed` prepares the source for slow motion. It drops repeated frames (24 fps film in a 30 fps file repeats every fifth) and spreads the rest evenly, because each repeat would become a visible stop. Around a cut it stretches the neighbouring frames instead of freezing the last one. Timestamps move by less than two source frames and never accumulate. Real pauses and *Frame repetition* are left untouched.
 4. `sceneCutScore` combines a histogram difference with the part of the change that motion cannot explain. Frames are never interpolated across a cut.
 5. `analysePair` estimates motion in both directions and marks pixels whose forward and backward vectors disagree as hidden. It also marks regions that motion cannot explain, such as flares and explosions. Those are dissolved instead of warped.

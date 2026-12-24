@@ -2,7 +2,7 @@
 #include "AutoSettings.h"
 #include "ExportJob.h"
 #include "MediaProbe.h"
-#include "SpeedPresets.h"
+#include "SpeedCurve.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -160,44 +160,77 @@ static void testTimeMap() {
         CHECK(std::abs((whole.outputAt(3.5) - whole.outputAt(1.5)) - part.duration()) < 0.002, "trimming inside a ramp: %.4f s of %.4f s", part.duration(), whole.outputAt(3.5) - whole.outputAt(1.5));
         CHECK(std::abs(whole.slowest() - 0.25) < 1e-9, "slowest point of the curve");
     }
-    for (const auto& [name, ease] : eases) {
-        double off = 0;
-        for (const double cut : { 0.1, 0.37, 0.5, 0.9 }) {
-            const auto [a, b] = ease.split(cut);
-            const double mid = ease.at(cut);
-            for (int i = 0; i <= 200; ++i) {
-                const double x = i / 200.0, joined = x < cut ? a.at(x / cut) * mid : mid + b.at((x - cut) / (1 - cut)) * (1 - mid);
-                // As above, a vertical curve is compared a hair apart in time.
-                off = std::max({ off, ease.at(x - 0.001) - joined, joined - ease.at(x + 0.001) });
-            }
-        }
-        const auto [a, b] = ease.split(0.4);
-        const Ease joined = Ease::join(a, b, 0.4, ease.at(0.4));
-        const double changed = std::max({ std::abs(joined.x1 - ease.x1), std::abs(joined.y1 - ease.y1), std::abs(joined.x2 - ease.x2), std::abs(joined.y2 - ease.y2) });
-        CHECK(changed < 1e-6, "split and join %s: handles off by %.1e", name, changed);
-        CHECK(off < 1e-3, "split %s: the halves differ from the whole by %.1e", name, off);
-    }
+}
+
+static void testSpeedCurve() {
+    // Two keyframes, slow in between: everything outside stays exactly as it was.
+    SpeedCurve c(100);
+    CHECK(c.marks().empty() && TimeMap::curve(0, 100, c.keys()).duration() == 100, "without keyframes the clip runs at normal speed");
+    CHECK(c.addMark(10) && c.addMark(12) && !c.addMark(12.01) && c.marks().size() == 2, "keyframes can be placed, but not on top of each other");
+    CHECK(TimeMap::curve(0, 100, c.keys()).duration() == 100, "placing keyframes changes nothing");
+    CHECK(c.partAt(12) == 1 && c.partAt(10) == 1 && c.partAt(11) == 1 && c.partAt(5) == 0 && c.partAt(12.5) == 2, "on either keyframe the part between them is meant");
+    c.setSpeed(1, 0.08);
+    auto m = TimeMap::curve(0, 100, c.keys());
+    CHECK(std::abs(m.outputAt(10) - 10) < 1e-9 && std::abs(m.duration() - m.outputAt(12) - 88) < 1e-9 && m.speedAt(9.999) == 1 && m.speedAt(12.001) == 1, "slowing it leaves everything before and after alone");
+    CHECK(std::abs(m.speedAt(11) - 0.08) < 1e-9 && std::abs(m.speedAt(10.31) - 0.08) < 1e-9 && m.speedAt(10.1) > 0.3, "inside, the speed is reached after a short ramp");
+    c.setRamps(1, 0, 0);
+    m = TimeMap::curve(0, 100, c.keys());
+    CHECK(std::abs(m.duration() - (98 + 2 / 0.08)) < 1e-6 && std::abs(m.sourceAt(m.outputAt(10.5)) - 10.5) < 1e-9, "instant changes: %.3f s", m.duration());
+    CHECK(std::abs(TimeMap::curve(10, 12, c.keys()).duration() - 25) < 1e-6, "trimmed to exactly the slow part: all of it is slow");
+    c.setRamps(1, 5, 15);
+    CHECK(std::abs(c.ramps(1).first - 0.5) < 1e-9 && std::abs(c.ramps(1).second - 1.5) < 1e-9, "ramps longer than the part share it");
+
+    auto split = c;
+    split.setRamps(1, 0.2, 0.3);
+    const double before = TimeMap::curve(0, 100, split.keys()).duration();
+    split.addMark(11);
+    CHECK(std::abs(TimeMap::curve(0, 100, split.keys()).duration() - before) < 1e-9 && split.parts().size() == 4, "a keyframe inside the slow part changes nothing");
+    split.setSpeed(1, 0.5);
+    CHECK(split.parts()[2].speed == 0.08 && TimeMap::curve(0, 100, split.keys()).speedAt(10.99) == 0.5, "neighbouring slow parts keep their own speeds");
+    split.removeMark(1);
+    CHECK(split.parts().size() == 3 && split.parts()[1].speed == 0.5, "removing a keyframe keeps the faster speed");
+    split.removeMark(0);
+    split.removeMark(0);
+    CHECK(TimeMap::curve(0, 100, split.keys()).duration() == 100, "without keyframes all is normal again");
+    c.clearPart(1);
+    CHECK(c == SpeedCurve(100), "a slow part can be undone with its keyframes");
+
+    SpeedCurve one(10);
+    one.addMark(4);
+    one.setSpeed(0, 0.1);
+    one.setSpeed(1, 0.1);
+    CHECK(TimeMap::curve(0, 10, one.keys()).duration() == 10, "a single keyframe cannot slow anything down");
+
+    SpeedCurve edge(10);
+    edge.addMark(0);
+    edge.addMark(3);
+    edge.setSpeed(edge.partAt(0), 0.25);
+    CHECK(TimeMap::curve(0, 10, edge.keys()).speedAt(0) == 0.25 && TimeMap::curve(0, 10, edge.keys()).speedAt(5) == 1, "slow from the very first frame");
+    edge.moveMark(1, 20);
+    CHECK(edge.marks()[1] == 10 && TimeMap::curve(0, 10, edge.keys()).speedAt(10) == 0.25, "and up to the very last one");
+    edge.removeMark(0);
+    CHECK(TimeMap::curve(0, 10, edge.keys()).duration() == 10, "removing the keyframe at the start brings back normal speed");
+    const auto batch = c.scaled(50);
+    CHECK(batch.duration() == 50, "curves stretch to other clips");
+
     for (int i = 0; i < kSpeedPresets; ++i) {
-        const auto keys = presetKeys(SpeedPreset(i), 2, 10);
-        bool ordered = keys.front().time == 2 && keys.back().time == 10, normal = false;
-        for (size_t k = 1; k < keys.size(); ++k) ordered &= keys[k].time > keys[k - 1].time;
-        for (const auto& k : keys) normal |= k.speed == 1;
-        const auto m = TimeMap::curve(2, 10, keys);
-        CHECK(ordered && normal && m.slowest() < 0.31, "preset %d: 8 s become %.1f s", i, m.duration());
+        const auto preset = SpeedCurve::preset(SpeedPreset(i), 60, 2, 10);
+        const auto map = TimeMap::curve(2, 10, preset.keys());
+        const auto whole = TimeMap::curve(0, 60, preset.keys());
+        CHECK(map.slowest() < 0.31 && std::abs(whole.outputAt(2) - 2) < 1e-9 && std::abs(whole.duration() - whole.outputAt(10) - 50) < 1e-9, "preset %d: 8 s become %.1f s, nothing outside of the trim changes", i, map.duration());
     }
-    std::vector<SpeedKey> keys;
+    const double starts = TimeMap::curve(2, 10, SpeedCurve::preset(SpeedPreset::SlowStart, 60, 2, 10).keys()).duration(), ends = TimeMap::curve(2, 10, SpeedCurve::preset(SpeedPreset::SlowEnd, 60, 2, 10).keys()).duration();
+    CHECK(std::abs(starts - ends) < 0.01, "slow start and slow end mirror each other: %.3f s, %.3f s", starts, ends);
+    SpeedCurve slow(10);
     std::vector<double> centres;
-    for (const double at : { 5.0, 5.0, 0.0, 10.0 }) {
-        const auto slow = addSlowPart(keys, 0, 10, at, 0.25);
-        if (slow) centres.push_back((keys[*slow].time + keys[*slow + 1].time) / 2);
-    }
-    bool ordered = true;
-    for (size_t k = 1; k < keys.size(); ++k) ordered &= keys[k].time > keys[k - 1].time;
-    CHECK(centres.size() == 4 && ordered && std::abs(centres[0] - 5) < 1e-6 && std::abs(centres[1] - 5) < 2.2 && centres[2] < 1.1 && centres[3] > 8.9, "slow parts go to the wanted place, or beside one already there (%zu points)", keys.size());
-    for (const double c : centres) CHECK(TimeMap::speedFromKeys(keys, c) == 0.25, "part at %.2f s is still slow", c);
+    for (const double at : { 5.0, 5.0, 0.0, 10.0 })
+        if (const auto part = slow.addSlowPart(0, 10, at, 0.25)) centres.push_back((slow.start(*part) + slow.end(*part)) / 2);
+    CHECK(centres.size() == 4 && std::abs(centres[0] - 5) < 1e-6 && std::abs(centres[1] - 5) < 2.2 && centres[2] < 1.1 && centres[3] > 8.9, "slow parts go to the wanted place, or beside one already there");
+    for (const double at : centres) CHECK(slow.parts()[slow.partAt(at)].speed == 0.25 && TimeMap::speedFromKeys(slow.keys(), at) == 0.25, "part at %.2f s is still slow", at);
     int more = 0;
-    while (more < 100 && addSlowPart(keys, 0, 10, 5, 0.25)) ++more;
-    CHECK(more < 100, "adding stops when no normal speed is left (%d more fitted)", more);
+    while (more < 100 && slow.addSlowPart(0, 10, 5, 0.25)) ++more;
+    CHECK(more < 100 && std::is_sorted(slow.marks().begin(), slow.marks().end()), "adding stops when no room is left (%d more fitted)", more);
+
 }
 
 static void testAutoSettings() {
@@ -396,7 +429,8 @@ static void testExport() {
         { "0.5x to 240 fps", TimeMap::constant(0, 2, 0.5), { 240, 1 }, AudioMode::PreservePitch, InterpolationMode::Repeat, "mp4" },
         { "0.05x to 30 fps", TimeMap::constant(0.9, 1.4, 0.05), { 30, 1 }, AudioMode::PreservePitch, InterpolationMode::OpticalFlow, "mp4" },
         { "ramp 1.0-0.2-1.0 to 120 fps", TimeMap::curve(0, 4, { { 0.5, 1 }, { 1.5, 0.2 }, { 2.5, 0.2 }, { 3.5, 1 } }), { 120, 1 }, AudioMode::PreservePitch, InterpolationMode::Blend, "mp4" },
-        { "bullet preset to 60 fps", TimeMap::curve(0, 4, presetKeys(SpeedPreset::Bullet, 0, 4)), { 60, 1 }, AudioMode::PreservePitch, InterpolationMode::OpticalFlow, "mp4" },
+        { "bullet preset to 60 fps", TimeMap::curve(0, 4, SpeedCurve::preset(SpeedPreset::Bullet, 4, 0, 4).keys()), { 60, 1 }, AudioMode::PreservePitch, InterpolationMode::OpticalFlow, "mp4" },
+        { "instant change at keyframes", TimeMap::curve(0, 4, { { 0, 1 }, { 1.5, 1 }, { 1.5, 0.2 }, { 2.5, 0.2 }, { 2.5, 1 } }), { 60, 1 }, AudioMode::PreservePitch, InterpolationMode::OpticalFlow, "mp4" },
     };
     int index = 0;
     for (const auto& c : cases) {
@@ -613,7 +647,7 @@ int main(int argc, char** argv) {
     cv::setNumThreads(1);
     av_log_set_level(AV_LOG_ERROR);
     const std::map<std::string, std::function<void()>> tests{
-        { "timemap", testTimeMap }, { "autosettings", testAutoSettings }, { "interpolation", testInterpolation }, { "artifacts", testArtifacts },
+        { "timemap", testTimeMap }, { "speedcurve", testSpeedCurve }, { "autosettings", testAutoSettings }, { "interpolation", testInterpolation }, { "artifacts", testArtifacts },
         { "scenecuts", testSceneCuts }, { "evenmotion", testEvenMotion }, { "reader", testReader }, { "export", testExport }, { "formats", testFormats } };
     for (const auto& [name, run] : tests) {
         if (argc > 1 && name != argv[1]) continue;
