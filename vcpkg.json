@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "fluidmotion",
+  "version": "1.0.0",
+  "builtin-baseline": "989f06315183e19eab89fec6727d81442cc5a413",
+  "vcpkg-configuration": { "overlay-ports": [ "overlay-ports" ] },
+  "dependencies": [
+    {
+      "name": "qtbase",
+      "default-features": false,
+      "features": [ "doubleconversion", "freetype", "gui", "harfbuzz", "jpeg", "pcre2", "png", "thread", "widgets" ]
+    },
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [ "calib3d", "intrinsics", "opencl", "thread" ]
+    },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "amf", "avcodec", "avformat", "dav1d", "ffmpeg", "ffprobe", "gpl", "nvcodec",
+        "qsv", "swresample", "swscale", "x264", "x265", "zlib"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,103 @@
+# FluidMotion
+
+A Windows desktop application that turns ordinary video into smooth slow motion. It uses classical motion estimation and runs entirely on your own computer: no AI models, no cloud services, no account.
+
+## Install
+
+Run `FluidMotion-1.0.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.0.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+
+Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
+
+Neither the installer nor the program is code-signed, so Windows SmartScreen may ask for confirmation on first run.
+
+## Use
+
+1. Drop a video on the window, or press Ctrl+O.
+2. Set the speed, from 0.05× to 1.00×. The preview renders with the same engine as the export.
+3. Drag the purple handles on the timeline to trim.
+4. Choose the frame rate, resolution and format, then press **Export**.
+
+Drop several files at once, or press **Batch**, to queue them all with the current settings.
+
+**Speed ramps.** Tick *Speed ramp*, then drag the points on the timeline. Double-click adds a point; Delete or the right-click menu removes one.
+
+**Comparing.** *Wipe* puts the original and the processed picture on either side of a line you can drag. *Side by side* shows both in full. The original side holds each source frame, which is what slow motion looks like without interpolation.
+
+| Key | Action |
+| --- | --- |
+| Space | Play or pause |
+| Left / Right | Previous or next output frame |
+| Shift+Left / Shift+Right | Back or forward one second |
+| Home / End | Start or end of the trimmed range |
+| I / O | Trim start or end at the playhead |
+| M | Mute the preview |
+| Delete | Remove the selected ramp point |
+| Ctrl+E | Export |
+| Wheel, Shift+wheel | Zoom or pan the timeline |
+
+### Interpolation methods
+
+| Method | How it works | Best for |
+| --- | --- | --- |
+| Optical flow | Dense inverse search (DIS) flow for every pixel, in both directions | Most footage |
+| Motion compensated | Hierarchical block matching with sub-pixel refinement | Pans and rigid motion |
+| Frame blending | Crossfade between neighbouring frames | Speed, or a soft look |
+| Frame repetition | Holds each source frame | Exact frames, no synthesis |
+
+*Fast*, *Balanced* and *High* set the resolution at which motion is measured (360, 540 or 1080 lines). The picture itself is always warped at full output resolution.
+
+## Build from source
+
+Development targets Visual Studio Code on Windows 10 or 11 with MSVC, CMake, Ninja and vcpkg. In PowerShell, from the project folder:
+
+```powershell
+scripts\setup.ps1 -CheckOnly   # report what is missing, with install commands
+scripts\setup.ps1              # install the tools and compile Qt, FFmpeg and OpenCV
+scripts\build.ps1 -Test        # build and run the engine tests
+scripts\package.ps1            # create dist\FluidMotion, the portable zip and the installer
+```
+
+If script execution is disabled, prefix a command with `powershell -ExecutionPolicy Bypass -File`.
+
+`setup.ps1` installs Visual Studio 2022 Build Tools (Windows asks for elevation), Inno Setup 6, and vcpkg in `C:\vcpkg`. Set `VCPKG_ROOT` to use another clone, but keep the path short, because Qt's build tree exceeds the Windows path limit under long folders. Library versions are pinned by `builtin-baseline` in `vcpkg.json`. The first run downloads about 1 GB and compiles for a while; later builds reuse the result.
+
+In VS Code, install the recommended extensions. Ctrl+Shift+B builds, F5 debugs, and *Tasks: Run Task* lists the rest. The debug build is unoptimised with full symbols but links the release libraries, which halves the dependency build time.
+
+### Layout
+
+| Path | Contents |
+| --- | --- |
+| `src/core` | Engine: decoding, motion estimation, interpolation, audio, encoding |
+| `src/app` | Qt interface |
+| `src/cli` | `fluidmotion-cli`, the same engine for scripts (`--help` lists the options) |
+| `tests` | Engine tests and a test that drives the real window |
+| `scripts`, `installer` | Setup, build and packaging |
+| `overlay-ports` | x265 built with 8-bit and 10-bit support |
+
+### How a frame is made
+
+1. `VideoReader` decodes on the GPU (D3D11VA) or CPU into planar YUV at 8 or 10 bits. Working in YUV avoids colour conversion losses.
+2. `TimeMap` converts each output time to a source time. Speed is piecewise linear, so the integral and its inverse are exact and nothing drifts. Source frames are located by their real timestamps, so variable-frame-rate video works.
+3. `sceneCutScore` combines a histogram difference with the part of the change that motion cannot explain. Frames are never interpolated across a cut.
+4. `analysePair` estimates motion in both directions and marks pixels whose forward and backward vectors disagree as hidden.
+5. `interpolate` projects both motion fields to the wanted moment, fills the gaps, and warps both frames there. Areas visible in only one frame are taken from that frame. Where the two still disagree, artifact reduction favours the more reliable one instead of showing a double image, and it pins unchanged texture such as captions.
+6. `AudioStretcher` reads audio through the same `TimeMap`, so sound follows the picture through ramps.
+
+`RenderPipeline` spreads this work over all cores and limits the frames in flight by memory. `Encoder` writes to a temporary name that becomes the final file only when the export succeeds. The result is then measured with ffprobe and compared with what was requested.
+
+## Measured
+
+On a Ryzen 5 5600G with its integrated graphics, optical flow at *Balanced*, 0.25x to 60 fps, including decoding and H.264 encoding: about 51 fps at 1080p and 23 fps at 4K 10-bit, with a 4K peak of about 1.8 GB of memory. On synthetic footage with known in-between frames, optical flow reached 52.0 dB PSNR, block matching 51.7 dB, blending 37.9 dB and repetition 33.6 dB. *Optical flow on the GPU* was slightly slower than the CPU on this integrated chip, so it is off by default.
+
+## Limits
+
+- Interpolation cannot invent what neither frame shows. Very fast, blurred or crossing motion can still show artifacts; a lower *Artifact reduction* or *Frame blending* is sometimes the better choice.
+- Interlaced video is not deinterlaced. FluidMotion marks such files in the title bar.
+- Audio with more than two channels is mixed down to stereo.
+- At very low speeds a sound can start slightly before its picture, by up to 12 ms of source time (about 0.25 s at 0.05x), because pitch-preserving stretching works on short overlapping pieces. *Lower pitch* is exact.
+- 10-bit HEVC on AMD graphics needs driver 23.30 or later. FluidMotion uses the CPU encoder otherwise.
+- HDR video keeps its 10-bit data and colour tags only in HEVC and ProRes. The preview is not tone-mapped.
+
+## Licences
+
+FFmpeg is built with x264 and x265, which are under the GPL, so distributed copies of FluidMotion fall under the GPL (version 2 or later) as a whole. Qt is used under the LGPL and OpenCV under Apache 2.0. The installed `licenses` folder holds the text for every component. H.264 and HEVC may need patent licences for commercial distribution in some countries.

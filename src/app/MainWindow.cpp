@@ -1,0 +1,856 @@
+#include "MainWindow.h"
+#include "QueueView.h"
+#include "Theme.h"
+
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDir>
+#include <QDoubleValidator>
+#include <QDragEnterEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGridLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QPointer>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QShortcut>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QThreadPool>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include <dwmapi.h>
+
+#include <cmath>
+
+using namespace fm;
+
+namespace {
+
+const char* kVideoFilter = "Video files (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.ts *.mts *.m2ts *.wmv *.flv *.mpg *.mpeg *.3gp *.mxf *.gif);;All files (*)";
+
+QLabel* sectionLabel(const QString& text) {
+    auto* l = new QLabel(text);
+    l->setObjectName("section");
+    return l;
+}
+
+QLabel* mutedLabel(const QString& text = {}) {
+    auto* l = new QLabel(text);
+    l->setObjectName("muted");
+    return l;
+}
+
+QToolButton* iconButton(theme::Glyph glyph, const QString& tip) {
+    auto* b = new QToolButton;
+    b->setObjectName("flat");
+    b->setIcon(theme::icon(glyph));
+    b->setIconSize({ 16, 16 });
+    b->setToolTip(tip);
+    b->setAccessibleName(tip);
+    b->setFocusPolicy(Qt::TabFocus);
+    return b;
+}
+
+/// A row of joined, mutually exclusive buttons.
+QWidget* segments(QButtonGroup* group, const QStringList& labels, int checked) {
+    auto* w = new QWidget;
+    auto* row = new QHBoxLayout(w);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(0);
+    for (int i = 0; i < labels.size(); ++i) {
+        auto* b = new QPushButton(labels[i]);
+        b->setCheckable(true);
+        b->setChecked(i == checked);
+        b->setProperty("segment", true);
+        b->setProperty("first", i == 0);
+        b->setProperty("last", i == labels.size() - 1);
+        b->setFocusPolicy(Qt::TabFocus);
+        group->addButton(b, i);
+        row->addWidget(b);
+    }
+    return w;
+}
+
+QSlider* slider(int lo, int hi, int value, const QString& name) {
+    auto* s = new QSlider(Qt::Horizontal);
+    s->setRange(lo, hi);
+    s->setValue(value);
+    s->setAccessibleName(name);
+    return s;
+}
+
+/// Wheel events over a closed combo box or slider should scroll the panel, not change settings.
+class WheelGuard : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject* o, QEvent* e) override {
+        if (e->type() != QEvent::Wheel) return QObject::eventFilter(o, e);
+        e->ignore();
+        return true;
+    }
+};
+
+// The speed slider is logarithmic: 0..1000 covers 0.05x to 1.0x.
+double speedFromSlider(int v) {
+    const double raw = TimeMap::kMinSpeed * std::pow(TimeMap::kMaxSpeed / TimeMap::kMinSpeed, v / 1000.0);
+    return std::clamp(std::round(raw * 100) / 100, TimeMap::kMinSpeed, TimeMap::kMaxSpeed);
+}
+int sliderFromSpeed(double s) {
+    return int(std::lround(1000 * std::log(s / TimeMap::kMinSpeed) / std::log(TimeMap::kMaxSpeed / TimeMap::kMinSpeed)));
+}
+
+struct Format { const char* label; VideoCodec codec; const char* extension; };
+const Format kFormats[] = {
+    { "MP4, H.264", VideoCodec::H264, "mp4" }, { "MP4, HEVC", VideoCodec::Hevc, "mp4" },
+    { "MKV, H.264", VideoCodec::H264, "mkv" }, { "MKV, HEVC", VideoCodec::Hevc, "mkv" }, { "MOV, ProRes 422", VideoCodec::ProRes, "mov" },
+};
+
+} // namespace
+
+MainWindow::MainWindow() {
+    setWindowTitle("FluidMotion");
+    setAcceptDrops(true);
+    resize(1320, 840);
+    setMinimumSize(860, 560);
+
+    m_engine = new PreviewEngine(this);
+    m_queue = new JobQueue(this);
+    m_refresh = new QTimer(this);
+    m_refresh->setSingleShot(true);
+    m_refresh->setInterval(30);
+
+    auto* root = new QWidget;
+    auto* column = new QVBoxLayout(root);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    column->addWidget(buildHeader());
+    auto* body = new QHBoxLayout;
+    body->setSpacing(0);
+    auto* left = new QVBoxLayout;
+    left->setSpacing(0);
+    m_view = new PreviewView;
+    m_view->setMessage(tr("Drop a video here"), tr("or press Ctrl+O to choose one. Drop several to render them as a batch."));
+    left->addWidget(m_view, 1);
+    m_transport = buildTransport();
+    left->addWidget(m_transport);
+    m_timeline = new Timeline;
+    left->addWidget(m_timeline);
+    body->addLayout(left, 1);
+    body->addWidget(buildSidebar());
+    column->addLayout(body, 1);
+    setCentralWidget(root);
+    buildShortcuts();
+
+    connect(m_engine, &PreviewEngine::frameReady, this, [this](const PreviewFrame& frame) {
+        if (m_info.path.isEmpty()) return;
+        m_view->setFrame(frame);
+        if (!m_engine->isPlaying()) return;
+        m_position = frame.sourceTime;
+        m_timeline->setPosition(m_position);
+        updateSummary();
+    });
+    connect(m_engine, &PreviewEngine::playingChanged, this, [this](bool playing) {
+        m_playButton->setIcon(theme::icon(playing ? theme::Pause : theme::Play));
+        m_playButton->setToolTip(playing ? tr("Pause (Space)") : tr("Play (Space)"));
+    });
+    connect(m_engine, &PreviewEngine::reachedEnd, this, [this] { seekTo(m_in); });
+    connect(m_engine, &PreviewEngine::failed, this, [this](const QString& message) { showError(tr("The preview stopped"), message); });
+    connect(m_view, &PreviewView::clicked, this, [this] { m_info.path.isEmpty() ? openFiles(QFileDialog::getOpenFileNames(this, tr("Open video"), {}, tr(kVideoFilter))) : togglePlay(); });
+    connect(m_timeline, &Timeline::seekRequested, this, &MainWindow::seekTo);
+    connect(m_timeline, &Timeline::trimChanged, this, [this](double in, double out) { m_in = in; m_out = out; settingsEdited(); });
+    connect(m_timeline, &Timeline::keysChanged, this, &MainWindow::settingsEdited);
+    connect(m_refresh, &QTimer::timeout, this, [this] { if (!m_engine->isPlaying()) m_engine->showFrame(m_position); });
+    connect(m_queue, &JobQueue::listChanged, this, &MainWindow::updateQueueTab);
+    connect(m_queue, &JobQueue::jobChanged, this, &MainWindow::updateQueueTab);
+
+    restoreSettings();
+    updateResolutions();
+    settingsEdited();
+    m_view->setFocusPolicy(Qt::ClickFocus);
+    m_view->setFocus();
+    m_transport->setEnabled(false);
+    probeHardware();
+}
+
+MainWindow::~MainWindow() = default;
+
+// ---------------------------------------------------------------- construction
+
+QWidget* MainWindow::buildHeader() {
+    auto* header = new QWidget;
+    header->setObjectName("header");
+    header->setAttribute(Qt::WA_StyledBackground);
+    auto* row = new QHBoxLayout(header);
+    row->setContentsMargins(16, 8, 16, 8);
+    row->setSpacing(10);
+    auto* brand = new QLabel("FluidMotion");
+    brand->setObjectName("brand");
+    row->addWidget(brand);
+    row->addSpacing(8);
+    auto* open = new QPushButton(theme::icon(theme::OpenFile), tr("Open"));
+    open->setToolTip(tr("Open a video (Ctrl+O)"));
+    auto* batch = new QPushButton(theme::icon(theme::Batch), tr("Batch"));
+    batch->setToolTip(tr("Queue several videos with the current settings"));
+    for (auto* b : { open, batch }) { b->setFocusPolicy(Qt::TabFocus); row->addWidget(b); }
+    connect(open, &QPushButton::clicked, this, [this] {
+        const QString f = QFileDialog::getOpenFileName(this, tr("Open video"), QFileInfo(m_info.path).path(), tr(kVideoFilter));
+        if (!f.isEmpty()) openFile(f);
+    });
+    connect(batch, &QPushButton::clicked, this, [this] {
+        const auto files = QFileDialog::getOpenFileNames(this, tr("Add videos to the queue"), QFileInfo(m_info.path).path(), tr(kVideoFilter));
+        if (!files.isEmpty()) queueBatch(files);
+    });
+    row->addSpacing(8);
+    m_fileLabel = mutedLabel();
+    m_fileLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    row->addWidget(m_fileLabel, 1);
+    m_viewModes = new QButtonGroup(this);
+    row->addWidget(segments(m_viewModes, { tr("Processed"), tr("Wipe"), tr("Side by side"), tr("Original") }, 0));
+    connect(m_viewModes, &QButtonGroup::idClicked, this, [this](int id) { m_view->setMode(PreviewView::Mode(id)); });
+    return header;
+}
+
+QWidget* MainWindow::buildTransport() {
+    auto* bar = new QWidget;
+    bar->setObjectName("transport");
+    bar->setAttribute(Qt::WA_StyledBackground);
+    auto* row = new QHBoxLayout(bar);
+    row->setContentsMargins(14, 8, 14, 4);
+    row->setSpacing(4);
+    m_backButton = iconButton(theme::StepBack, tr("Previous frame (Left)"));
+    m_playButton = iconButton(theme::Play, tr("Play (Space)"));
+    m_forwardButton = iconButton(theme::StepForward, tr("Next frame (Right)"));
+    m_muteButton = iconButton(theme::Volume, tr("Mute preview (M)"));
+    m_muteButton->setCheckable(true);
+    m_timeLabel = mutedLabel();
+    for (auto* b : { m_backButton, m_playButton, m_forwardButton, m_muteButton }) row->addWidget(b);
+    row->addSpacing(8);
+    row->addWidget(m_timeLabel);
+    row->addStretch();
+    auto* in = new QPushButton(tr("Set start"));
+    in->setToolTip(tr("Trim start at the playhead (I)"));
+    auto* out = new QPushButton(tr("Set end"));
+    out->setToolTip(tr("Trim end at the playhead (O)"));
+    for (auto* b : { in, out }) { b->setObjectName("flat"); b->setFocusPolicy(Qt::TabFocus); row->addWidget(b); }
+    connect(in, &QPushButton::clicked, this, [this] { setTrimPoint(true); });
+    connect(out, &QPushButton::clicked, this, [this] { setTrimPoint(false); });
+    connect(m_playButton, &QToolButton::clicked, this, &MainWindow::togglePlay);
+    connect(m_backButton, &QToolButton::clicked, this, [this] { stepFrames(-1); });
+    connect(m_forwardButton, &QToolButton::clicked, this, [this] { stepFrames(1); });
+    connect(m_muteButton, &QToolButton::toggled, this, [this](bool on) {
+        m_engine->setMuted(on);
+        m_muteButton->setIcon(theme::icon(on ? theme::Muted : theme::Volume));
+    });
+    return bar;
+}
+
+QWidget* MainWindow::buildSettingsPage() {
+    auto* page = new QWidget;
+    auto* v = new QVBoxLayout(page);
+    v->setContentsMargins(16, 14, 16, 16);
+    v->setSpacing(8);
+
+    // Speed
+    auto* speedRow = new QHBoxLayout;
+    m_speedLabel = new QLabel;
+    m_speedLabel->setObjectName("speedValue");
+    speedRow->addWidget(m_speedLabel);
+    speedRow->addStretch();
+    m_ramp = new QCheckBox(tr("Speed ramp"));
+    m_ramp->setToolTip(tr("Vary the speed along the timeline"));
+    speedRow->addWidget(m_ramp, 0, Qt::AlignBottom);
+    v->addLayout(speedRow);
+    m_speed = slider(0, 1000, sliderFromSpeed(0.25), tr("Playback speed"));
+    m_speed->setSingleStep(10);
+    v->addWidget(m_speed);
+    m_rampHint = mutedLabel(tr("Double-click the timeline to add a point, drag to shape the curve, Delete removes it."));
+    m_rampHint->setWordWrap(true);
+    v->addWidget(m_rampHint);
+    m_smooth = new QCheckBox(tr("Ease between points"));
+    m_smooth->setChecked(true);
+    v->addWidget(m_smooth);
+    m_summary = mutedLabel();
+    v->addWidget(m_summary);
+    v->addSpacing(12);
+
+    // Interpolation
+    v->addWidget(sectionLabel(tr("Interpolation")));
+    m_mode = new QComboBox;
+    m_mode->addItems({ tr("Optical flow"), tr("Motion compensated"), tr("Frame blending"), tr("Frame repetition") });
+    m_mode->setItemData(0, tr("Dense motion per pixel. Smoothest."), Qt::ToolTipRole);
+    m_mode->setItemData(1, tr("Block matching. Firmer on rigid motion and pans."), Qt::ToolTipRole);
+    m_mode->setItemData(2, tr("Crossfades neighbouring frames. Very fast."), Qt::ToolTipRole);
+    m_mode->setItemData(3, tr("Holds each frame. No new frames are made."), Qt::ToolTipRole);
+    m_mode->setAccessibleName(tr("Interpolation method"));
+    v->addWidget(m_mode);
+    m_interpolationOptions = new QWidget;
+    auto* o = new QVBoxLayout(m_interpolationOptions);
+    o->setContentsMargins(0, 0, 0, 0);
+    o->setSpacing(8);
+    m_quality = new QButtonGroup(this);
+    o->addWidget(segments(m_quality, { tr("Fast"), tr("Balanced"), tr("High") }, 1));
+    auto* artifactRow = new QHBoxLayout;
+    artifactRow->addWidget(new QLabel(tr("Artifact reduction")));
+    artifactRow->addStretch();
+    m_artifactsValue = mutedLabel();
+    artifactRow->addWidget(m_artifactsValue);
+    o->addLayout(artifactRow);
+    m_artifacts = slider(0, 100, 60, tr("Artifact reduction"));
+    m_artifacts->setToolTip(tr("Suppresses ghosting around moving edges and keeps captions still"));
+    o->addWidget(m_artifacts);
+    v->addWidget(m_interpolationOptions);
+    m_scene = new QCheckBox(tr("Detect scene changes"));
+    m_scene->setChecked(true);
+    m_scene->setToolTip(tr("Never blends across a cut"));
+    v->addWidget(m_scene);
+    v->addSpacing(12);
+
+    // Output
+    v->addWidget(sectionLabel(tr("Output")));
+    auto* grid = new QGridLayout;
+    grid->setVerticalSpacing(8);
+    grid->setHorizontalSpacing(12);
+    grid->setColumnStretch(1, 1);
+    int r = 0;
+    const auto addRow = [&](QGridLayout* g, const QString& text, QWidget* w) {
+        auto* l = new QLabel(text);
+        l->setBuddy(w);
+        w->setAccessibleName(text);
+        g->addWidget(l, r, 0);
+        g->addWidget(w, r++, 1);
+    };
+    m_fps = new QComboBox;
+    m_fps->setEditable(true);
+    m_fps->addItems({ "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120", "240" });
+    m_fps->setCurrentText("60");
+    m_fps->setInsertPolicy(QComboBox::NoInsert);
+    m_fps->setToolTip(tr("Choose a rate or type one from 1 to 480"));
+    addRow(grid, tr("Frame rate"), m_fps);
+    m_resolution = new QComboBox;
+    addRow(grid, tr("Resolution"), m_resolution);
+    m_format = new QComboBox;
+    for (const auto& f : kFormats) m_format->addItem(f.label);
+    addRow(grid, tr("Format"), m_format);
+    m_audio = new QComboBox;
+    m_audio->addItems({ tr("Keep pitch"), tr("Lower pitch"), tr("No audio") });
+    addRow(grid, tr("Audio"), m_audio);
+    v->addLayout(grid);
+    auto* qualityRow = new QHBoxLayout;
+    qualityRow->addWidget(new QLabel(tr("Quality")));
+    qualityRow->addStretch();
+    m_qualityValue = mutedLabel();
+    qualityRow->addWidget(m_qualityValue);
+    v->addLayout(qualityRow);
+    m_encodeQuality = slider(20, 100, 80, tr("Encoding quality"));
+    v->addWidget(m_encodeQuality);
+    v->addSpacing(4);
+
+    // Advanced
+    auto* disclosure = new QPushButton(theme::icon(theme::ChevronRight, theme::kMuted, 10), tr("Advanced"));
+    disclosure->setObjectName("disclosure");
+    disclosure->setCheckable(true);
+    disclosure->setIconSize({ 10, 10 });
+    v->addWidget(disclosure);
+    m_advanced = new QWidget;
+    auto* a = new QVBoxLayout(m_advanced);
+    a->setContentsMargins(0, 0, 0, 0);
+    a->setSpacing(8);
+    auto* advancedGrid = new QGridLayout;
+    advancedGrid->setVerticalSpacing(8);
+    advancedGrid->setHorizontalSpacing(12);
+    advancedGrid->setColumnStretch(1, 1);
+    r = 0;
+    m_encoder = new QComboBox;
+    m_encoder->addItems({ tr("Automatic"), tr("CPU"), tr("GPU") });
+    addRow(advancedGrid, tr("Encoder"), m_encoder);
+    m_encodeSpeed = new QComboBox;
+    m_encodeSpeed->addItems({ tr("Faster"), tr("Balanced"), tr("Smaller files") });
+    m_encodeSpeed->setCurrentIndex(1);
+    addRow(advancedGrid, tr("Encoding"), m_encodeSpeed);
+    m_sceneSensitivity = slider(0, 100, 50, tr("Scene sensitivity"));
+    m_sceneSensitivity->setToolTip(tr("Higher finds more scene changes"));
+    addRow(advancedGrid, tr("Scene sensitivity"), m_sceneSensitivity);
+    a->addLayout(advancedGrid);
+    m_gpuDecode = new QCheckBox(tr("Decode on the GPU"));
+    m_gpuDecode->setChecked(true);
+    a->addWidget(m_gpuDecode);
+    m_gpuFlow = new QCheckBox(tr("Optical flow on the GPU"));
+    m_gpuFlow->setToolTip(tr("Uses OpenCL. Worth trying with a dedicated graphics card."));
+    a->addWidget(m_gpuFlow);
+    m_encoderNote = mutedLabel();
+    m_encoderNote->setWordWrap(true);
+    a->addWidget(m_encoderNote);
+    m_advanced->hide();
+    v->addWidget(m_advanced);
+    v->addStretch();
+    connect(disclosure, &QPushButton::toggled, this, [this, disclosure](bool on) {
+        m_advanced->setVisible(on);
+        disclosure->setIcon(theme::icon(on ? theme::ChevronDown : theme::ChevronRight, theme::kMuted, 10));
+    });
+
+    auto* guard = new WheelGuard(this);
+    for (auto* w : std::initializer_list<QWidget*>{ m_mode, m_fps, m_resolution, m_format, m_audio, m_encoder, m_encodeSpeed,
+                                                    m_speed, m_artifacts, m_encodeQuality, m_sceneSensitivity }) {
+        w->installEventFilter(guard);
+        w->setFocusPolicy(Qt::StrongFocus);
+    }
+    for (auto* c : { m_mode, m_resolution, m_format, m_audio, m_encoder, m_encodeSpeed }) {
+        c->setMinimumContentsLength(8);
+        c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        connect(c, &QComboBox::currentIndexChanged, this, &MainWindow::settingsEdited);
+    }
+    connect(m_fps, &QComboBox::currentTextChanged, this, &MainWindow::settingsEdited);
+    connect(m_fps->lineEdit(), &QLineEdit::editingFinished, this, [this] { m_fps->setCurrentText(QString::number(av_q2d(outputFps()), 'g', 5)); });
+    for (auto* s : { m_speed, m_artifacts, m_encodeQuality, m_sceneSensitivity }) connect(s, &QSlider::valueChanged, this, &MainWindow::settingsEdited);
+    for (auto* c : { m_smooth, m_scene, m_gpuDecode, m_gpuFlow }) connect(c, &QCheckBox::toggled, this, &MainWindow::settingsEdited);
+    connect(m_quality, &QButtonGroup::idClicked, this, &MainWindow::settingsEdited);
+    connect(m_ramp, &QCheckBox::toggled, this, [this](bool on) {
+        if (on && m_timeline->keys().empty() && !m_info.path.isEmpty()) {
+            const double span = m_out - m_in;
+            const double slow = std::min(speed(), 0.5);
+            m_timeline->setKeys({ { m_in + span * 0.2, 1.0 }, { m_in + span * 0.4, slow }, { m_in + span * 0.6, slow }, { m_in + span * 0.8, 1.0 } });
+        }
+        settingsEdited();
+    });
+
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(page);
+    return scroll;
+}
+
+QWidget* MainWindow::buildExportBar() {
+    auto* bar = new QWidget;
+    bar->setObjectName("exportBar");
+    bar->setAttribute(Qt::WA_StyledBackground);
+    auto* v = new QVBoxLayout(bar);
+    v->setContentsMargins(16, 12, 16, 14);
+    v->setSpacing(8);
+    auto* folderRow = new QHBoxLayout;
+    m_folder = new QLineEdit;
+    m_folder->setPlaceholderText(tr("Save next to the source"));
+    m_folder->setAccessibleName(tr("Output folder"));
+    m_folder->setClearButtonEnabled(true);
+    auto* browse = iconButton(theme::Folder, tr("Choose the output folder"));
+    folderRow->addWidget(m_folder, 1);
+    folderRow->addWidget(browse);
+    v->addLayout(folderRow);
+    auto* buttons = new QHBoxLayout;
+    m_addToQueue = new QPushButton(tr("Add to queue"));
+    m_addToQueue->setToolTip(tr("Queue this video and keep editing"));
+    m_export = new QPushButton(tr("Export"));
+    m_export->setObjectName("primary");
+    m_export->setToolTip(tr("Render this video (Ctrl+E)"));
+    buttons->addWidget(m_addToQueue, 1);
+    buttons->addWidget(m_export, 1);
+    v->addLayout(buttons);
+    connect(browse, &QToolButton::clicked, this, [this] {
+        const QString d = QFileDialog::getExistingDirectory(this, tr("Output folder"), m_folder->text());
+        if (!d.isEmpty()) { m_folder->setText(QDir::toNativeSeparators(d)); saveSettings(); }
+    });
+    connect(m_folder, &QLineEdit::editingFinished, this, &MainWindow::saveSettings);
+    connect(m_export, &QPushButton::clicked, this, [this] { enqueueCurrent(true); });
+    connect(m_addToQueue, &QPushButton::clicked, this, [this] { enqueueCurrent(false); });
+    return bar;
+}
+
+QWidget* MainWindow::buildSidebar() {
+    auto* side = new QWidget;
+    side->setObjectName("sidebar");
+    side->setAttribute(Qt::WA_StyledBackground);
+    side->setFixedWidth(316);
+    auto* v = new QVBoxLayout(side);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    m_tabs = new QButtonGroup(this);
+    auto* tabs = segments(m_tabs, { tr("Settings"), tr("Queue") }, 0);
+    tabs->layout()->setContentsMargins(16, 14, 16, 2);
+    m_queueTab = qobject_cast<QPushButton*>(m_tabs->button(1));
+    v->addWidget(tabs);
+    m_pages = new QStackedWidget;
+    m_pages->addWidget(buildSettingsPage());
+    m_pages->addWidget(new QueueView(m_queue));
+    v->addWidget(m_pages, 1);
+    v->addWidget(buildExportBar());
+    connect(m_tabs, &QButtonGroup::idClicked, m_pages, &QStackedWidget::setCurrentIndex);
+    return side;
+}
+
+void MainWindow::buildShortcuts() {
+    const auto add = [this](const QKeySequence& key, auto action) { connect(new QShortcut(key, this), &QShortcut::activated, this, action); };
+    add(QKeySequence::Open, [this] {
+        const QString f = QFileDialog::getOpenFileName(this, tr("Open video"), QFileInfo(m_info.path).path(), tr(kVideoFilter));
+        if (!f.isEmpty()) openFile(f);
+    });
+    add(Qt::CTRL | Qt::Key_E, [this] { if (m_export->isEnabled()) enqueueCurrent(true); });
+    add(Qt::Key_Space, [this] { togglePlay(); });
+    add(Qt::Key_Left, [this] { stepFrames(-1); });
+    add(Qt::Key_Right, [this] { stepFrames(1); });
+    add(Qt::SHIFT | Qt::Key_Left, [this] { seekTo(m_position - 1); });
+    add(Qt::SHIFT | Qt::Key_Right, [this] { seekTo(m_position + 1); });
+    add(Qt::Key_Home, [this] { seekTo(m_in); });
+    add(Qt::Key_End, [this] { seekTo(m_out); });
+    add(Qt::Key_I, [this] { setTrimPoint(true); });
+    add(Qt::Key_O, [this] { setTrimPoint(false); });
+    add(Qt::Key_M, [this] { m_muteButton->toggle(); });
+    add(Qt::Key_Delete, [this] { m_timeline->removeSelectedKey(); });
+}
+
+// ---------------------------------------------------------------- opening files
+
+void MainWindow::openFiles(const QStringList& paths) {
+    if (paths.size() == 1) openFile(paths.front());
+    else if (!paths.isEmpty()) queueBatch(paths);
+}
+
+void MainWindow::openFile(const QString& path) {
+    m_fileLabel->setText(tr("Opening %1").arg(QFileInfo(path).fileName()));
+    const int generation = ++m_openGeneration;
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, path, generation] {
+        MediaInfo info;
+        QString error;
+        try { info = probeMedia(path); }
+        catch (const std::exception& e) { error = QString::fromUtf8(e.what()); }
+        QMetaObject::invokeMethod(qApp, [self, info, error, path, generation] {
+            if (!self || generation != self->m_openGeneration) return;
+            if (error.isEmpty()) return self->loaded(info);
+            self->updateSummary();
+            self->showError(tr("Could not open %1").arg(QFileInfo(path).fileName()), error);
+        });
+    });
+}
+
+void MainWindow::loaded(const MediaInfo& info) {
+    m_engine->setSource(info);
+    m_info = info;
+    m_in = m_position = 0;
+    m_out = info.duration;
+    m_view->clear();
+    m_view->setMessage({}, {});
+    m_timeline->setSource(info);
+    m_timeline->setKeys({});
+    m_transport->setEnabled(true);
+    m_restoring = true;
+    m_ramp->setChecked(false);
+    m_restoring = false;
+    updateResolutions();
+    settingsEdited();
+}
+
+void MainWindow::queueBatch(const QStringList& paths) {
+    QPointer<MainWindow> self(this);
+    m_tabs->button(1)->click();
+    QThreadPool::globalInstance()->start([self, paths] {
+        std::vector<MediaInfo> infos;
+        QStringList failed;
+        for (const auto& path : paths) {
+            try { infos.push_back(probeMedia(path)); }
+            catch (const std::exception& e) { failed << QFileInfo(path).fileName() + ": " + QString::fromUtf8(e.what()); }
+        }
+        QMetaObject::invokeMethod(qApp, [self, infos, failed] {
+            if (!self) return;
+            for (const auto& info : infos) {
+                ExportSettings job;
+                if (self->makeJob(info, self->mapFor(info, true), job)) self->m_queue->add(job);
+            }
+            if (!failed.isEmpty()) self->showError(tr("Some files were skipped"), failed.join('\n'));
+        });
+    });
+}
+
+void MainWindow::showError(const QString& title, const QString& text) {
+    QMessageBox box(QMessageBox::Warning, "FluidMotion", title, QMessageBox::Ok, this);
+    box.setInformativeText(text);
+    box.exec();
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* e) {
+    if (e->mimeData()->hasUrls()) e->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent* e) {
+    QStringList paths;
+    for (const QUrl& url : e->mimeData()->urls())
+        if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) paths << url.toLocalFile();
+    openFiles(paths);
+}
+
+// ---------------------------------------------------------------- settings
+
+double MainWindow::speed() const { return speedFromSlider(m_speed->value()); }
+void MainWindow::setSpeed(double value) { m_speed->setValue(sliderFromSpeed(value)); }
+
+AVRational MainWindow::outputFps() const {
+    const QString text = m_fps->currentText().trimmed().replace(',', '.');
+    const double v = text.toDouble();
+    if (v <= 0) return { 60, 1 };
+    for (const int base : { 24, 30, 48, 60, 120, 240 })
+        if (std::abs(v - base * 1000.0 / 1001) < 0.006) return { base * 1000, 1001 };
+    return av_d2q(std::clamp(v, 1.0, 480.0), 1000);
+}
+
+InterpolationSettings MainWindow::interpolation() const {
+    InterpolationSettings s;
+    s.mode = InterpolationMode(m_mode->currentIndex());
+    s.quality = Quality(m_quality->checkedId());
+    s.artifactReduction = m_artifacts->value();
+    s.sceneDetection = m_scene->isChecked();
+    s.sceneSensitivity = m_sceneSensitivity->value();
+    s.gpuFlow = m_gpuFlow->isEnabled() && m_gpuFlow->isChecked();
+    return s;
+}
+
+TimeMap MainWindow::mapFor(const MediaInfo& info, bool wholeFile) const {
+    const double in = wholeFile ? 0 : m_in, out = wholeFile ? info.duration : m_out;
+    if (!m_ramp->isChecked() || m_timeline->keys().empty()) return TimeMap::constant(in, out, speed());
+    auto keys = m_timeline->keys();
+    if (wholeFile && m_info.duration > 0)   // batch: stretch the curve to each clip
+        for (auto& k : keys) k.time *= info.duration / m_info.duration;
+    return TimeMap::ramp(in, out, keys, m_smooth->isChecked());
+}
+
+TimeMap MainWindow::currentMap() const { return mapFor(m_info, false); }
+
+void MainWindow::settingsEdited() {
+    const bool ramp = m_ramp->isChecked(), haveFile = !m_info.path.isEmpty();
+    const auto mode = InterpolationMode(m_mode->currentIndex());
+    const bool motion = mode == InterpolationMode::OpticalFlow || mode == InterpolationMode::MotionCompensated;
+    m_speed->setVisible(!ramp);
+    m_speedLabel->setText(ramp ? tr("Ramp") : formatSpeed(speed()));
+    m_smooth->setVisible(ramp);
+    m_rampHint->setVisible(ramp);
+    m_ramp->setEnabled(haveFile);
+    m_interpolationOptions->setVisible(motion);
+    m_scene->setVisible(mode != InterpolationMode::Repeat);
+    m_sceneSensitivity->setEnabled(m_scene->isChecked() && mode != InterpolationMode::Repeat);
+    m_artifactsValue->setText(m_artifacts->value() ? QString::number(m_artifacts->value()) : tr("Off"));
+    m_qualityValue->setText(QString::number(m_encodeQuality->value()));
+    const bool prores = kFormats[std::max(0, m_format->currentIndex())].codec == VideoCodec::ProRes;
+    m_encoder->setEnabled(!prores);
+    m_encodeSpeed->setEnabled(!prores);
+    m_export->setEnabled(haveFile);
+    m_addToQueue->setEnabled(haveFile);
+    m_timeline->setRampVisible(ramp);
+    m_timeline->setSmooth(m_smooth->isChecked());
+    if (haveFile) {
+        PreviewSettings s;
+        s.map = currentMap();
+        s.fps = outputFps();
+        s.interpolation = interpolation();
+        s.audio = AudioMode(m_audio->currentIndex());
+        s.hardwareDecoding = m_gpuDecode->isChecked();
+        m_engine->pause();
+        m_engine->setSettings(s);
+        m_refresh->start();
+    }
+    updateSummary();
+    saveSettings();
+}
+
+void MainWindow::updateSummary() {
+    if (m_info.path.isEmpty()) {
+        m_summary->clear();
+        m_timeLabel->clear();
+        m_fileLabel->clear();
+        return;
+    }
+    const TimeMap map = currentMap();
+    m_summary->setText(tr("%1 becomes %2, %3 frames").arg(formatTime(m_out - m_in), formatTime(map.duration()), locale().toString(qlonglong(RenderPipeline::frameCount(map, outputFps())))));
+    m_timeLabel->setText(tr("%1 / %2").arg(formatTime(map.outputAt(m_position)), formatTime(map.duration())));
+    const QString text = QString("%1   %2×%3, %4 fps, %5").arg(QFileInfo(m_info.path).fileName()).arg(m_info.width).arg(m_info.height)
+        .arg(QString::number(m_info.frameRate, 'g', 5), m_info.videoCodec.toUpper());
+    m_fileLabel->setText(m_info.interlaced ? text + tr(", interlaced") : text);
+    m_fileLabel->setToolTip(QDir::toNativeSeparators(m_info.path));
+}
+
+void MainWindow::updateResolutions() {
+    const QSignalBlocker block(m_resolution);
+    const int previous = m_resolution->currentData().toInt();
+    m_resolution->clear();
+    m_resolution->addItem(m_info.width ? tr("Source (%1×%2)").arg(m_info.width).arg(m_info.height) : tr("Same as source"), 0);
+    const int shortSide = std::min(m_info.width, m_info.height);
+    for (const int size : { 2160, 1440, 1080, 720, 480 })
+        if (!shortSide || size < shortSide) m_resolution->addItem(size == 2160 ? "2160p (4K)" : QString("%1p").arg(size), size);
+    m_resolution->setCurrentIndex(std::max(0, m_resolution->findData(previous)));
+}
+
+bool MainWindow::makeJob(const MediaInfo& info, const TimeMap& map, ExportSettings& job) {
+    const auto& format = kFormats[std::max(0, m_format->currentIndex())];
+    job.input = info.path;
+    job.output = uniqueOutput(info, map);
+    job.map = map;
+    job.fps = outputFps();
+    const int size = m_resolution->currentData().toInt(), shortSide = std::min(info.width, info.height);
+    if (size > 0 && size < shortSide) {
+        job.width = int(std::lround(double(info.width) * size / shortSide / 2)) * 2;
+        job.height = int(std::lround(double(info.height) * size / shortSide / 2)) * 2;
+    }
+    job.interpolation = interpolation();
+    job.encoder.codec = format.codec;
+    job.encoder.choice = EncoderChoice(m_encoder->currentIndex());
+    job.encoder.speed = EncodeSpeed(m_encodeSpeed->currentIndex());
+    job.encoder.quality = m_encodeQuality->value();
+    job.audio = AudioMode(m_audio->currentIndex());
+    job.hardwareDecoding = m_gpuDecode->isChecked();
+    return true;
+}
+
+QString MainWindow::uniqueOutput(const MediaInfo& info, const TimeMap& map) const {
+    const QFileInfo source(info.path);
+    const QString folder = m_folder->text().trimmed().isEmpty() ? source.absolutePath() : QDir::fromNativeSeparators(m_folder->text().trimmed());
+    const QString speedText = m_ramp->isChecked() ? QString("ramp") : QString::number(map.speedAt(map.inPoint()), 'f', 2) + "x";
+    const QString base = QString("%1_%2_%3fps").arg(source.completeBaseName(), speedText, QString::number(av_q2d(outputFps()), 'g', 5));
+    const QString extension = kFormats[std::max(0, m_format->currentIndex())].extension;
+    QString path = QDir(folder).filePath(base + "." + extension);
+    for (int n = 2; QFileInfo::exists(path) || m_queue->usesOutput(path); ++n)
+        path = QDir(folder).filePath(QString("%1 (%2).%3").arg(base).arg(n).arg(extension));
+    return path;
+}
+
+void MainWindow::enqueueCurrent(bool showQueue) {
+    ExportSettings job;
+    if (!makeJob(m_info, currentMap(), job)) return;
+    m_engine->pause();   // leave the cores to the export
+    m_queue->add(job);
+    if (showQueue) m_tabs->button(1)->click();
+}
+
+// ---------------------------------------------------------------- playback and trimming
+
+void MainWindow::seekTo(double seconds) {
+    if (m_info.path.isEmpty()) return;
+    m_engine->pause();
+    m_position = std::clamp(seconds, 0.0, m_info.duration);
+    m_timeline->setPosition(m_position);
+    m_engine->showFrame(m_position);
+    updateSummary();
+}
+
+void MainWindow::stepFrames(int count) {
+    if (m_info.path.isEmpty()) return;
+    const TimeMap map = currentMap();
+    const double step = 1 / av_q2d(outputFps());
+    // Snap to the output frame grid, so what is shown is exactly what will be exported.
+    const double t = (std::round(map.outputAt(m_position) / step) + count) * step;
+    seekTo(map.sourceAt(std::clamp(t, 0.0, map.duration())));
+}
+
+void MainWindow::togglePlay() {
+    if (m_info.path.isEmpty()) return;
+    if (m_engine->isPlaying()) m_engine->pause();
+    else m_engine->play(m_position);
+}
+
+void MainWindow::setTrimPoint(bool in) {
+    if (m_info.path.isEmpty()) return;
+    const double gap = std::min(m_info.duration, 0.05);
+    if (in) m_in = std::min(m_position, m_out - gap);
+    else m_out = std::max(m_position, m_in + gap);
+    m_timeline->setTrim(m_in, m_out);
+    settingsEdited();
+}
+
+// ---------------------------------------------------------------- window
+
+void MainWindow::updateQueueTab() {
+    int open = 0;
+    for (const auto& j : m_queue->jobs()) open += j.state == Job::Running || j.state == Job::Waiting;
+    m_queueTab->setText(open ? tr("Queue (%1)").arg(open) : tr("Queue"));
+}
+
+void MainWindow::probeHardware() {
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self] {
+        QStringList names;
+        for (const auto codec : { VideoCodec::H264, VideoCodec::Hevc })
+            if (const auto& found = hardwareEncoders(codec); !found.empty()) names << QString::fromStdString(found.front());
+        const QString device = QString::fromStdString(openClDeviceName()).trimmed();
+        QMetaObject::invokeMethod(qApp, [self, names, device] {
+            if (!self) return;
+            self->m_gpuFlow->setEnabled(!device.isEmpty());
+            self->m_encoderNote->setText(tr("GPU encoders: %1\nOpenCL: %2").arg(names.isEmpty() ? tr("none") : names.join(", "), device.isEmpty() ? tr("none") : device));
+            if (names.isEmpty()) self->m_encoder->removeItem(2);
+        });
+    });
+}
+
+void MainWindow::saveSettings() const {
+    if (m_restoring) return;
+    QSettings s;
+    s.setValue("speed", speed());
+    s.setValue("mode", m_mode->currentIndex());
+    s.setValue("quality", m_quality->checkedId());
+    s.setValue("artifacts", m_artifacts->value());
+    s.setValue("sceneDetection", m_scene->isChecked());
+    s.setValue("sceneSensitivity", m_sceneSensitivity->value());
+    s.setValue("smoothRamp", m_smooth->isChecked());
+    s.setValue("fps", m_fps->currentText());
+    s.setValue("format", m_format->currentIndex());
+    s.setValue("audio", m_audio->currentIndex());
+    s.setValue("encodeQuality", m_encodeQuality->value());
+    s.setValue("encoder", m_encoder->currentIndex());
+    s.setValue("encodeSpeed", m_encodeSpeed->currentIndex());
+    s.setValue("gpuDecode", m_gpuDecode->isChecked());
+    s.setValue("gpuFlow", m_gpuFlow->isChecked());
+    s.setValue("folder", m_folder->text());
+}
+
+void MainWindow::restoreSettings() {
+    m_restoring = true;
+    const QSettings s;
+    const auto combo = [&](QComboBox* c, const char* key) {
+        const int i = s.value(key, c->currentIndex()).toInt();
+        if (i >= 0 && i < c->count()) c->setCurrentIndex(i);
+    };
+    setSpeed(std::clamp(s.value("speed", 0.25).toDouble(), TimeMap::kMinSpeed, TimeMap::kMaxSpeed));
+    combo(m_mode, "mode");
+    if (auto* b = m_quality->button(s.value("quality", 1).toInt())) b->setChecked(true);
+    m_artifacts->setValue(s.value("artifacts", 60).toInt());
+    m_scene->setChecked(s.value("sceneDetection", true).toBool());
+    m_sceneSensitivity->setValue(s.value("sceneSensitivity", 50).toInt());
+    m_smooth->setChecked(s.value("smoothRamp", true).toBool());
+    m_fps->setCurrentText(s.value("fps", "60").toString());
+    combo(m_format, "format");
+    combo(m_audio, "audio");
+    m_encodeQuality->setValue(s.value("encodeQuality", 80).toInt());
+    combo(m_encoder, "encoder");
+    combo(m_encodeSpeed, "encodeSpeed");
+    m_gpuDecode->setChecked(s.value("gpuDecode", true).toBool());
+    m_gpuFlow->setChecked(s.value("gpuFlow", false).toBool());
+    m_folder->setText(s.value("folder").toString());
+    restoreGeometry(s.value("geometry").toByteArray());
+    m_restoring = false;
+}
+
+void MainWindow::showEvent(QShowEvent* e) {
+    QMainWindow::showEvent(e);
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(HWND(winId()), 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+}
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+    if (m_queue->isBusy()) {
+        QMessageBox box(QMessageBox::Question, "FluidMotion", tr("Stop exporting and quit?"), QMessageBox::NoButton, this);
+        box.setInformativeText(tr("Unfinished files are deleted. Finished exports are kept."));
+        auto* quit = box.addButton(tr("Stop and quit"), QMessageBox::DestructiveRole);
+        box.setDefaultButton(box.addButton(tr("Keep exporting"), QMessageBox::RejectRole));
+        box.exec();
+        if (box.clickedButton() != quit) { e->ignore(); return; }
+    }
+    QSettings().setValue("geometry", saveGeometry());
+    m_engine->pause();
+    e->accept();
+}
