@@ -3,14 +3,28 @@
 
 namespace fm {
 
+/// Cubic Bezier easing from (0,0) to (1,1), as in motion graphics tools. All four values are 0 to 1,
+/// so the curve never runs backwards in time and never leaves the two speeds it connects.
+struct Ease {
+    double x1 = 0.45, y1 = 0, x2 = 0.55, y2 = 1;
+
+    double at(double x) const;                  ///< eased progress at the given fraction of time
+    bool operator==(const Ease&) const = default;
+};
+inline constexpr Ease kEaseLinear{ 1.0 / 3, 1.0 / 3, 2.0 / 3, 2.0 / 3 }, kEaseSmooth{}, kEaseIn{ 0.5, 0, 0.8, 0.6 },
+                      kEaseOut{ 0.2, 0.4, 0.5, 1 }, kEaseSharp{ 0.85, 0, 0.15, 1 };
+
 struct SpeedKey {
-    double time;    ///< source seconds
-    double speed;   ///< playback rate, 1.0 = original
+    double time = 0;    ///< source seconds
+    double speed = 1;   ///< playback rate, 1.0 = original
+    Ease ease{};        ///< towards the next key
+
+    bool operator==(const SpeedKey&) const = default;
 };
 
-/// Maps output time to source time for a constant or ramped speed.
+/// Maps output time to source time for a constant speed or a speed curve.
 ///
-/// Speed is piecewise linear in source time, for which both the forward integral
+/// A curve is cut into short pieces with linear speed, for which both the forward integral
 /// T = ∫ ds / v(s) and its inverse have closed forms. No numerical drift accumulates, so audio
 /// and video that both sample this map stay in sync for any length.
 class TimeMap {
@@ -20,9 +34,10 @@ public:
 
     TimeMap() = default;
     static TimeMap constant(double in, double out, double speed);
-    /// Outside the first and last key the speed is held. `smooth` eases between keys.
-    static TimeMap ramp(double in, double out, std::vector<SpeedKey> keys, bool smooth);
-    static double speedFromKeys(const std::vector<SpeedKey>& keys, double time, bool smooth);
+    /// Outside the first and last key the speed is held.
+    static TimeMap curve(double in, double out, std::vector<SpeedKey> keys);
+    /// Speed changes by equal ratios, matching the logarithmic axis of the graph. Keys must be in order.
+    static double speedFromKeys(const std::vector<SpeedKey>& keys, double time);
 
     double inPoint() const { return m_in; }
     double outPoint() const { return m_out; }
@@ -30,6 +45,7 @@ public:
     double sourceAt(double outputTime) const;
     double outputAt(double sourceTime) const;
     double speedAt(double sourceTime) const;
+    double slowest() const;
 
 private:
     struct Segment { double s0, t0, v0, slope, s1; };

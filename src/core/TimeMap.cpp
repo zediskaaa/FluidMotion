@@ -17,42 +17,68 @@ void TimeMap::append(double s0, double s1, double v0, double v1) {
     m_duration += std::abs(slope) < kFlat ? (s1 - s0) / v0 : std::log(v1 / v0) / slope;
 }
 
-TimeMap TimeMap::constant(double in, double out, double speed) {
-    return ramp(in, out, { { in, speed } }, false);
+static double bezier(double a, double b, double u) { return ((1 - u) * 3 * a + u * 3 * b) * u * (1 - u) + u * u * u; }
+
+double Ease::at(double x) const {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    double lo = 0, hi = 1;      // x grows with u, so halving always converges
+    for (int i = 0; i < 40; ++i) {
+        const double u = (lo + hi) / 2;
+        (bezier(x1, x2, u) < x ? lo : hi) = u;
+    }
+    return bezier(y1, y2, (lo + hi) / 2);
 }
 
-double TimeMap::speedFromKeys(const std::vector<SpeedKey>& keys, double time, bool smooth) {
+TimeMap TimeMap::constant(double in, double out, double speed) { return curve(in, out, { { in, speed } }); }
+
+static double between(const SpeedKey& a, const SpeedKey& b, double eased) {
+    const double v0 = clampSpeed(a.speed), v1 = clampSpeed(b.speed);
+    return v0 * std::pow(v1 / v0, eased);
+}
+
+double TimeMap::speedFromKeys(const std::vector<SpeedKey>& keys, double time) {
     if (keys.empty()) return 1.0;
     if (time <= keys.front().time) return clampSpeed(keys.front().speed);
     if (time >= keys.back().time) return clampSpeed(keys.back().speed);
     const auto hi = std::upper_bound(keys.begin(), keys.end(), time,
                                      [](double t, const SpeedKey& k) { return t < k.time; });
     const auto lo = hi - 1;
-    double f = (time - lo->time) / std::max(hi->time - lo->time, 1e-9);
-    if (smooth) f = f * f * (3 - 2 * f);
-    return clampSpeed(lo->speed) + (clampSpeed(hi->speed) - clampSpeed(lo->speed)) * f;
+    return between(*lo, *hi, lo->ease.at((time - lo->time) / std::max(hi->time - lo->time, 1e-9)));
 }
 
-TimeMap TimeMap::ramp(double in, double out, std::vector<SpeedKey> keys, bool smooth) {
-    std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+TimeMap TimeMap::curve(double in, double out, std::vector<SpeedKey> keys) {
+    std::stable_sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
     TimeMap map;
     map.m_in = in;
     map.m_out = std::max(in, out);
 
-    std::vector<double> cuts{ in };
+    double s = in, v = speedFromKeys(keys, in);
+    const auto to = [&](double time, double speed) {
+        if (time <= s || time >= map.m_out) return;
+        map.append(s, time, v, speed);
+        s = time;
+        v = speed;
+    };
     for (size_t i = 0; i < keys.size(); ++i) {
-        cuts.push_back(keys[i].time);
-        if (!smooth || i + 1 == keys.size()) continue;
-        constexpr int kSub = 24;   // eased spans become short linear pieces
-        for (int j = 1; j < kSub; ++j)
-            cuts.push_back(keys[i].time + (keys[i + 1].time - keys[i].time) * j / kSub);
+        to(keys[i].time, clampSpeed(keys[i].speed));
+        if (i + 1 == keys.size() || keys[i].speed == keys[i + 1].speed) continue;
+        // Even steps along the curve rather than in time, so steep parts get as many pieces as they need.
+        constexpr int kPieces = 48;
+        const Ease& e = keys[i].ease;
+        for (int j = 1; j < kPieces; ++j) {
+            const double u = double(j) / kPieces;
+            to(keys[i].time + (keys[i + 1].time - keys[i].time) * bezier(e.x1, e.x2, u), between(keys[i], keys[i + 1], bezier(e.y1, e.y2, u)));
+        }
     }
-    cuts.push_back(map.m_out);
-    for (auto& c : cuts) c = std::clamp(c, in, map.m_out);
-    std::sort(cuts.begin(), cuts.end());
-    for (size_t i = 0; i + 1 < cuts.size(); ++i)
-        map.append(cuts[i], cuts[i + 1], speedFromKeys(keys, cuts[i], smooth), speedFromKeys(keys, cuts[i + 1], smooth));
+    map.append(s, map.m_out, v, speedFromKeys(keys, map.m_out));
     return map;
+}
+
+double TimeMap::slowest() const {
+    double v = m_segments.empty() ? 1.0 : kMaxSpeed;
+    for (const auto& g : m_segments) v = std::min({ v, g.v0, g.v0 + g.slope * (g.s1 - g.s0) });
+    return v;
 }
 
 const TimeMap::Segment& TimeMap::segmentForSource(double s) const {

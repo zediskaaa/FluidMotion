@@ -14,7 +14,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "${_vcpkg}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "vcpkg toolchain")
 endif()
 
-project(FluidMotion VERSION 1.2.0 LANGUAGES C CXX RC)
+project(FluidMotion VERSION 1.3.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
     message(FATAL_ERROR "FluidMotion is built with MSVC. Run scripts\\setup.ps1, then scripts\\build.ps1.")
@@ -40,7 +40,7 @@ endif()
 
 add_library(engine STATIC
     src/core/AudioSource.cpp src/core/AudioStretcher.cpp src/core/AutoSettings.cpp src/core/BlockMatcher.cpp src/core/Encoder.cpp
-    src/core/ExportJob.cpp src/core/FrameFeed.cpp src/core/Interpolator.cpp src/core/MediaProbe.cpp src/core/RenderPipeline.cpp
+    src/core/ExportJob.cpp src/core/FrameFeed.cpp src/core/Interpolator.cpp src/core/MediaProbe.cpp src/core/RenderPipeline.cpp src/core/SpeedPresets.cpp
     src/core/ThreadPool.cpp src/core/TimeMap.cpp src/core/Types.cpp src/core/VideoReader.cpp)
 target_include_directories(engine PUBLIC src/core)
 target_include_directories(engine SYSTEM PUBLIC ${FFMPEG_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})

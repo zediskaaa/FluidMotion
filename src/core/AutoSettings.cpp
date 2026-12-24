@@ -28,10 +28,7 @@ void applyAutoSettings(const MediaInfo& info, ExportSettings& job) {
 }
 
 double sourceFramesPerSecond(const MediaInfo& info, const TimeMap& map) {
-    double slowest = TimeMap::kMaxSpeed;
-    for (int i = 0; i <= 200; ++i)
-        slowest = std::min(slowest, map.speedAt(map.inPoint() + (map.outPoint() - map.inPoint()) * i / 200));
-    return info.frameRate * slowest;
+    return info.frameRate * map.slowest();
 }
 
 } // namespace fm

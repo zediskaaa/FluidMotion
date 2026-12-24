@@ -2,6 +2,7 @@
 #include "AutoSettings.h"
 #include "ExportJob.h"
 #include "MediaProbe.h"
+#include "SpeedPresets.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -131,22 +132,55 @@ static void testTimeMap() {
         const auto m = TimeMap::constant(1, 5, v);
         CHECK(std::abs(m.duration() - 4 / v) < 1e-9, "constant %.2fx: 4 s become %.3f s", v, m.duration());
     }
-    for (bool smooth : { false, true }) {
-        const std::vector<SpeedKey> keys{ { 1, 1.0 }, { 2, 0.1 }, { 3, 0.1 }, { 4, 0.8 } };
-        const auto m = TimeMap::ramp(0.5, 6, keys, smooth);
-        double integral = 0, worst = 0, previous = -1;
-        const int n = 2'000'000;
-        for (int i = 0; i < n; ++i) integral += 5.5 / n / TimeMap::speedFromKeys(keys, 0.5 + 5.5 * (i + 0.5) / n, smooth);
+    const std::pair<const char*, Ease> eases[] = { { "linear", kEaseLinear }, { "smooth", kEaseSmooth }, { "ease in", kEaseIn }, { "ease out", kEaseOut },
+                                                   { "sharp", kEaseSharp }, { "vertical", { 1, 0, 0, 1 } }, { "corner", { 0, 1, 0, 1 } } };
+    for (const auto& [name, ease] : eases) {
+        const std::vector<SpeedKey> keys{ { 1, 1.0, ease }, { 2, 0.1, ease }, { 3, 0.1, ease }, { 4, 0.8, ease } };
+        const auto m = TimeMap::curve(0.5, 6, keys);
+        double integral = 0, worst = 0, off = 0, previous = -1;
+        const int n = 200'000;
+        for (int i = 0; i < n; ++i) integral += 5.5 / n / TimeMap::speedFromKeys(keys, 0.5 + 5.5 * (i + 0.5) / n);
         bool monotonic = true;
         for (int i = 0; i <= 2000; ++i) {
             const double t = m.duration() * i / 2000, s = m.sourceAt(t);
             worst = std::max(worst, std::abs(m.outputAt(s) - t));
+            // The engine must run at the speed the graph shows. Compared a hair apart in time, since a curve may be vertical.
+            const double a = TimeMap::speedFromKeys(keys, s - 0.002), b = TimeMap::speedFromKeys(keys, s + 0.002), v = m.speedAt(s);
+            off = std::max(off, std::max(std::min(a, b) - v, v - std::max(a, b)) / v);
             monotonic &= s > previous;
             previous = s;
         }
-        CHECK(std::abs(integral - m.duration()) < (smooth ? 0.02 : 1e-5), "ramp smooth=%d: duration %.5f, numeric integral %.5f", smooth, m.duration(), integral);
-        CHECK(worst < 1e-6 && monotonic, "ramp smooth=%d: inverse error %.2e, monotonic", smooth, worst);
+        CHECK(std::abs(integral - m.duration()) < 0.02, "curve %s: duration %.4f, numeric integral %.4f", name, m.duration(), integral);
+        CHECK(worst < 1e-6 && monotonic && off < 0.01, "curve %s: inverse error %.2e, monotonic, off the graph by %.3f %%", name, worst, off * 100);
     }
+    {   // normal parts really are normal, and a trim inside a ramp changes nothing about the rest
+        const std::vector<SpeedKey> keys{ { 1, 1 }, { 2, 0.25 }, { 3, 0.25 }, { 4, 1 } };
+        const auto whole = TimeMap::curve(0, 6, keys), part = TimeMap::curve(1.5, 3.5, keys);
+        CHECK(std::abs(whole.outputAt(1) - 1) < 1e-9 && std::abs(whole.outputAt(6) - whole.outputAt(4) - 2) < 1e-9 && std::abs(whole.outputAt(3) - whole.outputAt(2) - 4) < 1e-9, "normal parts keep their length, one slow second takes four");
+        CHECK(std::abs((whole.outputAt(3.5) - whole.outputAt(1.5)) - part.duration()) < 0.002, "trimming inside a ramp: %.4f s of %.4f s", part.duration(), whole.outputAt(3.5) - whole.outputAt(1.5));
+        CHECK(std::abs(whole.slowest() - 0.25) < 1e-9, "slowest point of the curve");
+    }
+    for (int i = 0; i < kSpeedPresets; ++i) {
+        const auto keys = presetKeys(SpeedPreset(i), 2, 10);
+        bool ordered = keys.front().time == 2 && keys.back().time == 10, normal = false;
+        for (size_t k = 1; k < keys.size(); ++k) ordered &= keys[k].time > keys[k - 1].time;
+        for (const auto& k : keys) normal |= k.speed == 1;
+        const auto m = TimeMap::curve(2, 10, keys);
+        CHECK(ordered && normal && m.slowest() < 0.31, "preset %d: 8 s become %.1f s", i, m.duration());
+    }
+    std::vector<SpeedKey> keys;
+    std::vector<double> centres;
+    for (const double at : { 5.0, 5.0, 0.0, 10.0 }) {
+        const auto slow = addSlowPart(keys, 0, 10, at, 0.25);
+        if (slow) centres.push_back((keys[*slow].time + keys[*slow + 1].time) / 2);
+    }
+    bool ordered = true;
+    for (size_t k = 1; k < keys.size(); ++k) ordered &= keys[k].time > keys[k - 1].time;
+    CHECK(centres.size() == 4 && ordered && std::abs(centres[0] - 5) < 1e-6 && std::abs(centres[1] - 5) < 2.2 && centres[2] < 1.1 && centres[3] > 8.9, "slow parts go to the wanted place, or beside one already there (%zu points)", keys.size());
+    for (const double c : centres) CHECK(TimeMap::speedFromKeys(keys, c) == 0.25, "part at %.2f s is still slow", c);
+    int more = 0;
+    while (more < 100 && addSlowPart(keys, 0, 10, 5, 0.25)) ++more;
+    CHECK(more < 100, "adding stops when no normal speed is left (%d more fitted)", more);
 }
 
 static void testAutoSettings() {
@@ -172,7 +206,7 @@ static void testAutoSettings() {
     CHECK(same.fps.num == 30000 && same.fps.den == 1001 && pal.fps.num == 25 && pal.fps.den == 1, "nothing slowed down: the frame rate of the source");
     MediaInfo info;
     info.frameRate = 30;
-    const auto ramp = TimeMap::ramp(0, 4, { { 1, 1 }, { 2, 0.05 }, { 3, 1 } }, true);
+    const auto ramp = TimeMap::curve(0, 4, { { 1, 1 }, { 2, 0.05 }, { 3, 1 } });
     CHECK(std::abs(sourceFramesPerSecond(info, slow) - 7.5) < 1e-9 && std::abs(sourceFramesPerSecond(info, ramp) - 1.5) < 0.1, "real frames per second at 0.25x: %.1f, at the slowest point of a ramp: %.1f", sourceFramesPerSecond(info, slow), sourceFramesPerSecond(info, ramp));
 }
 
@@ -344,7 +378,8 @@ static void testExport() {
         { "1.0x to 59.94 fps", TimeMap::constant(0, 4, 1), { 60000, 1001 }, AudioMode::PreservePitch, InterpolationMode::MotionCompensated, "mov" },
         { "0.5x to 240 fps", TimeMap::constant(0, 2, 0.5), { 240, 1 }, AudioMode::PreservePitch, InterpolationMode::Repeat, "mp4" },
         { "0.05x to 30 fps", TimeMap::constant(0.9, 1.4, 0.05), { 30, 1 }, AudioMode::PreservePitch, InterpolationMode::OpticalFlow, "mp4" },
-        { "ramp 1.0-0.2-1.0 to 120 fps", TimeMap::ramp(0, 4, { { 0.5, 1 }, { 1.5, 0.2 }, { 2.5, 0.2 }, { 3.5, 1 } }, true), { 120, 1 }, AudioMode::PreservePitch, InterpolationMode::Blend, "mp4" },
+        { "ramp 1.0-0.2-1.0 to 120 fps", TimeMap::curve(0, 4, { { 0.5, 1 }, { 1.5, 0.2 }, { 2.5, 0.2 }, { 3.5, 1 } }), { 120, 1 }, AudioMode::PreservePitch, InterpolationMode::Blend, "mp4" },
+        { "bullet preset to 60 fps", TimeMap::curve(0, 4, presetKeys(SpeedPreset::Bullet, 0, 4)), { 60, 1 }, AudioMode::PreservePitch, InterpolationMode::OpticalFlow, "mp4" },
     };
     int index = 0;
     for (const auto& c : cases) {

@@ -64,8 +64,8 @@ int main(int argc, char** argv) {
         const double out = args.isSet("out") ? args.value("out").toDouble() : info.duration;
         if (args.isSet("ramp")) {
             std::vector<SpeedKey> keys;
-            for (const auto& k : args.value("ramp").split(',')) keys.push_back({ k.section(':', 0, 0).toDouble(), k.section(':', 1, 1).toDouble() });
-            s.map = TimeMap::ramp(in, out, keys, args.isSet("smooth"));
+            for (const auto& k : args.value("ramp").split(',')) keys.push_back({ k.section(':', 0, 0).toDouble(), k.section(':', 1, 1).toDouble(), args.isSet("smooth") ? kEaseSmooth : kEaseLinear });
+            s.map = TimeMap::curve(in, out, keys);
         } else {
             s.map = TimeMap::constant(in, out, args.value("speed").toDouble());
         }

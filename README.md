@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.2.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.2.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.3.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.3.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
@@ -13,7 +13,7 @@ Neither the installer nor the program is code-signed, so Windows SmartScreen may
 ## Use
 
 1. Drop a video on the window, or press Ctrl+O.
-2. Set the speed with the 0.5×, 0.25× and 0.1× buttons or the slider, from 0.05× to 1.00×. The preview renders with the same engine as the export.
+2. Set the speed with the 1×, 0.5×, 0.25× and 0.1× buttons or the slider, from 0.05× to 1.00×. The preview renders with the same engine as the export.
 3. Drag the purple handles on the timeline to trim.
 4. Press **Export**.
 
@@ -21,7 +21,15 @@ Neither the installer nor the program is code-signed, so Windows SmartScreen may
 
 Drop several files at once, or press **Batch**, to queue them all with the current settings. In Auto each video gets its own.
 
-**Speed ramps.** Tick *Speed ramp*, then drag the points on the timeline. Double-click adds a point; Delete or the right-click menu removes one.
+**Speed curves.** Choose *Curve* to mix normal speed and slow motion in one video. A graph opens under the timeline, with time across and speed upwards.
+
+- Start from a preset (*Hero*, *Bullet*, *Montage*, *Pulse*, *Slow start*, *Slow end*), or put the playhead on a moment and press **Add slow part** (S).
+- Click a slow part to select it. Drag it up or down to change its speed, sideways to move it together with its ramps, or use the slider and speed buttons.
+- Drag a point to move only that point. Double-click adds one; Delete removes the selected point or slow part.
+- *Easing* sets how the speed changes between points: linear, smooth, ease in, ease out or sharp. Drag the yellow handles for a shape of your own. With nothing selected, the buttons apply to the whole curve.
+- Ctrl+Z and Ctrl+Y undo and redo changes to the curve.
+
+1× is the fastest speed; the curve does not speed video up. In a batch, the curve is stretched to the length of each video.
 
 **Comparing.** *Wipe* puts the original and the processed picture on either side of a line you can drag. *Side by side* shows both in full. The original side holds each source frame, which is what slow motion looks like without interpolation.
 
@@ -33,7 +41,9 @@ Drop several files at once, or press **Batch**, to queue them all with the curre
 | Home / End | Start or end of the trimmed range |
 | I / O | Trim start or end at the playhead |
 | M | Mute the preview |
-| Delete | Remove the selected ramp point |
+| S | Add a slow part at the playhead |
+| Delete | Remove the selected point or slow part |
+| Ctrl+Z / Ctrl+Y | Undo or redo changes to the speed curve |
 | Ctrl+E | Export |
 | Wheel, Shift+wheel | Zoom or pan the timeline |
 
@@ -79,12 +89,12 @@ In VS Code, install the recommended extensions. Ctrl+Shift+B builds, F5 debugs, 
 ### How a frame is made
 
 1. `VideoReader` decodes on the GPU (D3D11VA) or CPU into planar YUV at 8 or 10 bits. Working in YUV avoids colour conversion losses.
-2. `TimeMap` converts each output time to a source time. Speed is piecewise linear, so the integral and its inverse are exact and nothing drifts. Source frames are located by their real timestamps, so variable-frame-rate video works.
+2. `TimeMap` converts each output time to a source time. A curve is a cubic Bézier between each pair of points, on a logarithmic speed axis. It is cut into short pieces of linear speed, whose integral and inverse are exact, so nothing drifts. Source frames are located by their real timestamps, so variable-frame-rate video works.
 3. `FrameFeed` prepares the source for slow motion. It drops repeated frames (24 fps film in a 30 fps file repeats every fifth) and spreads the rest evenly, because each repeat would become a visible stop. Around a cut it stretches the neighbouring frames instead of freezing the last one. Timestamps move by less than two source frames and never accumulate. Real pauses and *Frame repetition* are left untouched.
 4. `sceneCutScore` combines a histogram difference with the part of the change that motion cannot explain. Frames are never interpolated across a cut.
 5. `analysePair` estimates motion in both directions and marks pixels whose forward and backward vectors disagree as hidden. It also marks regions that motion cannot explain, such as flares and explosions. Those are dissolved instead of warped.
 6. `interpolate` projects both motion fields to the wanted moment, fills the gaps, and warps both frames there. Areas visible in only one frame are taken from that frame. Where the two still disagree, artifact reduction favours the more reliable one instead of showing a double image, and it pins detail that stays in place, such as captions.
-7. `AudioStretcher` reads audio through the same `TimeMap`, so sound follows the picture through ramps.
+7. `AudioStretcher` reads audio through the same `TimeMap`, so sound follows the picture through speed curves.
 
 `RenderPipeline` spreads this work over all cores and limits the frames in flight by memory. `Encoder` writes to a temporary name that becomes the final file only when the export succeeds. The result is then measured with ffprobe and compared with what was requested. When the computer is too busy for a 60 fps preview, the preview lowers its own frame rate; exports are not affected.
 

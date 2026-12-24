@@ -49,8 +49,10 @@ private:
     fm::TimeMap mapFor(const fm::MediaInfo& info, bool wholeFile) const;
     fm::InterpolationSettings interpolation() const;
     AVRational outputFps() const;
-    double speed() const;
-    void setSpeed(double value);
+    bool curved() const;
+    void speedChosen(double value);
+    void addSlowPart();
+    void updateSpeedControls();
     bool automatic() const;
     /// Everything the controls, or the Auto rules, say about rendering this clip.
     fm::ExportSettings settingsFor(const fm::MediaInfo& info, const fm::TimeMap& map) const;
@@ -79,22 +81,24 @@ private:
 
     fm::MediaInfo m_info;
     double m_position = 0, m_in = 0, m_out = 0;
+    double m_constantSpeed = 0.25;
     bool m_restoring = false;
     int m_openGeneration = 0;
 
     QLabel *m_fileLabel, *m_timeLabel, *m_speedLabel, *m_summary, *m_encoderNote;
-    QButtonGroup *m_viewModes, *m_quality, *m_tabs, *m_presets, *m_control;
+    QButtonGroup *m_viewModes, *m_quality, *m_tabs, *m_presets, *m_control, *m_speedMode, *m_ease;
     QToolButton *m_playButton, *m_backButton, *m_forwardButton, *m_muteButton;
     QStackedWidget* m_pages;
     QPushButton* m_queueTab;
     QSlider *m_speed, *m_artifacts, *m_sceneSensitivity, *m_encodeQuality;
-    QCheckBox *m_ramp, *m_smooth, *m_scene, *m_gpuDecode, *m_gpuFlow;
+    QCheckBox *m_scene, *m_gpuDecode, *m_gpuFlow;
     QComboBox *m_mode, *m_fps, *m_resolution, *m_format, *m_audio, *m_encoder, *m_encodeSpeed;
     QLineEdit* m_folder;
     QPushButton *m_export, *m_addToQueue;
     QLabel *m_autoNote, *m_fewFrames;
     QPushButton* m_reset;
-    QLabel *m_artifactsValue, *m_qualityValue, *m_rampHint;
-    QWidget *m_custom, *m_customAdvanced, *m_presetRow;
+    QLabel *m_artifactsValue, *m_qualityValue, *m_curveHint;
+    QWidget *m_custom, *m_customAdvanced, *m_curvePanel, *m_speedModeRow, *m_easeRow;
+    QPushButton* m_addSlow;
     QWidget *m_advanced, *m_interpolationOptions, *m_transport;
 };

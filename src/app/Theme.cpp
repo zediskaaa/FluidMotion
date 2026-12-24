@@ -92,6 +92,9 @@ void apply(QApplication& app) {
         QToolButton#flat, QPushButton#flat { background: transparent; border: 1px solid transparent; padding: 5px; }
         QToolButton#flat:hover, QPushButton#flat:hover { background: #2a2a33; }
         QToolButton#flat:focus, QPushButton#flat:focus { border-color: #9d7bf5; }
+        QToolButton#tile { padding: 6px 2px 5px 2px; color: #9a98a8; }
+        QToolButton#tile:hover { color: #e9e8ef; }
+        QPushButton[segment="true"]:disabled { color: #55545f; }
         QPushButton#disclosure { background: transparent; border: none; text-align: left; padding: 4px 0; color: #9a98a8; }
         QPushButton#disclosure:hover, QPushButton#disclosure:focus { color: #e9e8ef; }
         QPushButton[segment="true"] { background: #212128; border: 1px solid #2e2e38; border-radius: 0; padding: 5px 10px; color: #9a98a8; }

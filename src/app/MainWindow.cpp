@@ -16,6 +16,8 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -27,6 +29,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include "AutoSettings.h"
@@ -112,8 +115,29 @@ int sliderFromSpeed(double s) {
     return int(std::lround(1000 * std::log(s / TimeMap::kMinSpeed) / std::log(TimeMap::kMaxSpeed / TimeMap::kMinSpeed)));
 }
 
-constexpr double kPresets[] = { 0.5, 0.25, 0.1 };
+constexpr double kPresets[] = { 1.0, 0.5, 0.25, 0.1 };
 constexpr double kDefaultSpeed = 0.25;
+
+constexpr Ease kEases[] = { kEaseLinear, kEaseSmooth, kEaseIn, kEaseOut, kEaseSharp };
+
+/// A small picture of a function from 0..1 to 0..1.
+template <class F> QIcon curveIcon(QSize size, F value) {
+    QPixmap pixmap(size * 3);   // sharp up to 300 % scaling
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(3, 3);
+    QPainterPath path;
+    const int steps = size.width() * 2;
+    for (int i = 0; i <= steps; ++i) {
+        const double x = double(i) / steps;
+        const QPointF pt(2 + x * (size.width() - 4), size.height() - 2 - value(x) * (size.height() - 4));
+        i ? path.lineTo(pt) : path.moveTo(pt);
+    }
+    p.setPen(QPen(theme::kAccent, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(path);
+    return QIcon(pixmap);
+}
 
 struct Format { const char* label; VideoCodec codec; const char* extension; };
 const Format kFormats[] = {
@@ -175,6 +199,7 @@ MainWindow::MainWindow() {
     connect(m_timeline, &Timeline::seekRequested, this, &MainWindow::seekTo);
     connect(m_timeline, &Timeline::trimChanged, this, [this](double in, double out) { m_in = in; m_out = out; settingsEdited(); });
     connect(m_timeline, &Timeline::keysChanged, this, &MainWindow::settingsEdited);
+    connect(m_timeline, &Timeline::selectionChanged, this, &MainWindow::updateSpeedControls);
     connect(m_refresh, &QTimer::timeout, this, [this] { if (!m_engine->isPlaying()) m_engine->showFrame(m_position); });
     connect(m_queue, &JobQueue::listChanged, this, &MainWindow::updateQueueTab);
     connect(m_queue, &JobQueue::jobChanged, this, &MainWindow::updateQueueTab);
@@ -272,22 +297,69 @@ QWidget* MainWindow::buildSettingsPage() {
     m_speedLabel->setObjectName("speedValue");
     speedRow->addWidget(m_speedLabel);
     speedRow->addStretch();
-    m_ramp = new QCheckBox(tr("Speed ramp"));
-    m_ramp->setToolTip(tr("Vary the speed along the timeline"));
-    speedRow->addWidget(m_ramp, 0, Qt::AlignBottom);
+    m_speedMode = new QButtonGroup(this);
+    m_speedModeRow = segments(m_speedMode, { tr("Constant"), tr("Curve") }, 0);
+    m_speedMode->button(1)->setToolTip(tr("Normal speed in some parts, slow motion in others"));
+    speedRow->addWidget(m_speedModeRow, 0, Qt::AlignVCenter);
     v->addLayout(speedRow);
     m_speed = slider(0, 1000, sliderFromSpeed(kDefaultSpeed), tr("Playback speed"));
     m_speed->setSingleStep(10);
     v->addWidget(m_speed);
     m_presets = new QButtonGroup(this);
-    m_presetRow = segments(m_presets, { QString("0.5") + QChar(0x00D7), QString("0.25") + QChar(0x00D7), QString("0.1") + QChar(0x00D7) }, 1);
-    v->addWidget(m_presetRow);
-    m_rampHint = mutedLabel(tr("Double-click the timeline to add a point, drag to shape the curve, Delete removes it."));
-    m_rampHint->setWordWrap(true);
-    v->addWidget(m_rampHint);
-    m_smooth = new QCheckBox(tr("Ease between points"));
-    m_smooth->setChecked(true);
-    v->addWidget(m_smooth);
+    QStringList speeds;
+    for (const double p : kPresets) speeds << QString::number(p) + QChar(0x00D7);
+    v->addWidget(segments(m_presets, speeds, 2));
+
+    // Speed curve
+    m_curvePanel = new QWidget;
+    auto* curve = new QVBoxLayout(m_curvePanel);
+    curve->setContentsMargins(0, 4, 0, 4);
+    curve->setSpacing(8);
+    m_curveHint = mutedLabel();
+    m_curveHint->setWordWrap(true);
+    m_curveHint->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_curveHint->setMinimumHeight(2 * fontMetrics().lineSpacing() + 2);     // the controls below stay put when the text changes
+    curve->addWidget(m_curveHint);
+    m_addSlow = new QPushButton(tr("Add slow part"));
+    m_addSlow->setToolTip(tr("Slow motion at the playhead (S)"));
+    m_addSlow->setFocusPolicy(Qt::TabFocus);
+    curve->addWidget(m_addSlow);
+    auto* easeRow = new QHBoxLayout;
+    easeRow->addWidget(new QLabel(tr("Easing")));
+    easeRow->addStretch();
+    m_ease = new QButtonGroup(this);
+    m_easeRow = segments(m_ease, { "", "", "", "", "" }, 1);
+    const QString easeNames[] = { tr("Linear"), tr("Smooth"), tr("Ease in"), tr("Ease out"), tr("Sharp") };
+    for (int i = 0; i < int(std::size(kEases)); ++i) {
+        auto* b = m_ease->button(i);
+        b->setIcon(curveIcon({ 18, 14 }, [&](double x) { return kEases[i].at(x); }));
+        b->setIconSize({ 18, 14 });
+        b->setToolTip(easeNames[i]);
+        b->setAccessibleName(easeNames[i]);
+    }
+    easeRow->addWidget(m_easeRow);
+    curve->addLayout(easeRow);
+    auto* tiles = new QGridLayout;
+    tiles->setSpacing(6);
+    const QString presetNames[] = { tr("Hero"), tr("Bullet"), tr("Montage"), tr("Pulse"), tr("Slow start"), tr("Slow end") };
+    const QString presetTips[] = { tr("One slow part in the middle"), tr("A sudden, very slow moment"), tr("Two slow parts"),
+                                   tr("Three short dips"), tr("Slow, then normal"), tr("Normal, then slow") };
+    for (int i = 0; i < kSpeedPresets; ++i) {
+        auto* b = new QToolButton;
+        const auto keys = presetKeys(SpeedPreset(i), 0, 1);
+        b->setIcon(curveIcon({ 56, 24 }, [&](double x) { return 1 + std::log(TimeMap::speedFromKeys(keys, x)) / std::log(10.0); }));
+        b->setIconSize({ 56, 24 });
+        b->setText(presetNames[i]);
+        b->setToolTip(presetTips[i]);
+        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        b->setObjectName("tile");
+        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        b->setFocusPolicy(Qt::TabFocus);
+        tiles->addWidget(b, i / 3, i % 3);
+        connect(b, &QToolButton::clicked, this, [this, i] { m_timeline->applyPreset(SpeedPreset(i)); });
+    }
+    curve->addLayout(tiles);
+    v->addWidget(m_curvePanel);
     m_summary = mutedLabel();
     v->addWidget(m_summary);
     m_fewFrames = new QLabel;
@@ -461,20 +533,19 @@ QWidget* MainWindow::buildSettingsPage() {
     }
     connect(m_fps, &QComboBox::currentTextChanged, this, &MainWindow::settingsEdited);
     connect(m_fps->lineEdit(), &QLineEdit::editingFinished, this, [this] { m_fps->setCurrentText(QString::number(av_q2d(outputFps()), 'g', 5)); });
-    for (auto* s : { m_speed, m_artifacts, m_encodeQuality, m_sceneSensitivity }) connect(s, &QSlider::valueChanged, this, &MainWindow::settingsEdited);
-    for (auto* c : { m_smooth, m_scene, m_gpuDecode, m_gpuFlow }) connect(c, &QCheckBox::toggled, this, &MainWindow::settingsEdited);
+    connect(m_speed, &QSlider::valueChanged, this, [this](int v) { speedChosen(speedFromSlider(v)); });
+    for (auto* s : { m_artifacts, m_encodeQuality, m_sceneSensitivity }) connect(s, &QSlider::valueChanged, this, &MainWindow::settingsEdited);
+    for (auto* c : { m_scene, m_gpuDecode, m_gpuFlow }) connect(c, &QCheckBox::toggled, this, &MainWindow::settingsEdited);
     connect(m_quality, &QButtonGroup::idClicked, this, &MainWindow::settingsEdited);
     connect(m_control, &QButtonGroup::idClicked, this, &MainWindow::settingsEdited);
-    connect(m_presets, &QButtonGroup::idClicked, this, [this](int i) { setSpeed(kPresets[i]); settingsEdited(); });
+    connect(m_presets, &QButtonGroup::idClicked, this, [this](int i) { speedChosen(kPresets[i]); });
     connect(m_reset, &QPushButton::clicked, this, &MainWindow::resetSettings);
-    connect(m_ramp, &QCheckBox::toggled, this, [this](bool on) {
-        if (on && m_timeline->keys().empty() && !m_info.path.isEmpty()) {
-            const double span = m_out - m_in;
-            const double slow = std::min(speed(), 0.5);
-            m_timeline->setKeys({ { m_in + span * 0.2, 1.0 }, { m_in + span * 0.4, slow }, { m_in + span * 0.6, slow }, { m_in + span * 0.8, 1.0 } });
-        }
+    connect(m_speedMode, &QButtonGroup::idClicked, this, [this](int id) {
+        if (id == 1 && m_timeline->keys().empty()) m_timeline->applyPreset(SpeedPreset::Hero);
         settingsEdited();
     });
+    connect(m_ease, &QButtonGroup::idClicked, this, [this](int i) { m_timeline->setEase(kEases[i]); });
+    connect(m_addSlow, &QPushButton::clicked, this, &MainWindow::addSlowPart);
 
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
@@ -557,7 +628,11 @@ void MainWindow::buildShortcuts() {
     add(Qt::Key_I, [this] { setTrimPoint(true); });
     add(Qt::Key_O, [this] { setTrimPoint(false); });
     add(Qt::Key_M, [this] { m_muteButton->toggle(); });
-    add(Qt::Key_Delete, [this] { m_timeline->removeSelectedKey(); });
+    add(Qt::Key_Delete, [this] { m_timeline->removeSelected(); });
+    add(Qt::Key_S, [this] { addSlowPart(); });
+    add(QKeySequence::Undo, [this] { m_timeline->undo(); });
+    add(Qt::CTRL | Qt::Key_Y, [this] { m_timeline->redo(); });
+    add(Qt::CTRL | Qt::SHIFT | Qt::Key_Z, [this] { m_timeline->redo(); });
 }
 
 // ---------------------------------------------------------------- opening files
@@ -595,9 +670,7 @@ void MainWindow::loaded(const MediaInfo& info) {
     m_timeline->setSource(info);
     m_timeline->setKeys({});
     m_transport->setEnabled(true);
-    m_restoring = true;
-    m_ramp->setChecked(false);
-    m_restoring = false;
+    m_speedMode->button(0)->setChecked(true);
     updateResolutions();
     settingsEdited();
 }
@@ -641,8 +714,51 @@ void MainWindow::dropEvent(QDropEvent* e) {
 
 // ---------------------------------------------------------------- settings
 
-double MainWindow::speed() const { return speedFromSlider(m_speed->value()); }
-void MainWindow::setSpeed(double value) { m_speed->setValue(sliderFromSpeed(value)); }
+bool MainWindow::curved() const { return m_speedMode->checkedId() == 1; }
+
+/// The slider and the speed buttons act on the whole video, or on what is selected in the graph.
+void MainWindow::speedChosen(double value) {
+    if (curved()) return m_timeline->setSelectedSpeed(value);
+    m_constantSpeed = value;
+    settingsEdited();
+}
+
+void MainWindow::addSlowPart() {
+    if (m_info.path.isEmpty()) return;
+    if (!m_timeline->addSlowPart(kDefaultSpeed)) {
+        QToolTip::showText(m_addSlow->mapToGlobal(QPoint(0, m_addSlow->height())), tr("There is no room left at normal speed."), m_addSlow);
+        return;
+    }
+    m_speedMode->button(1)->setChecked(true);
+    settingsEdited();
+}
+
+void MainWindow::updateSpeedControls() {
+    const bool haveFile = !m_info.path.isEmpty(), curve = curved();
+    const auto selected = m_timeline->selectedSpeed();
+    const double value = !curve ? m_constantSpeed : selected ? *selected : TimeMap::speedFromKeys(m_timeline->keys(), m_position);
+    m_speedLabel->setText(formatSpeed(value));
+    m_speedLabel->setToolTip(!curve || selected ? QString() : tr("Speed at the playhead"));
+    {
+        const QSignalBlocker block(m_speed);
+        m_speed->setValue(sliderFromSpeed(value));
+    }
+    m_presets->setExclusive(false);     // no button is lit for speeds in between
+    for (int i = 0; i < int(std::size(kPresets)); ++i) {
+        m_presets->button(i)->setChecked((!curve || selected) && std::abs(value - kPresets[i]) < 0.001);
+        m_presets->button(i)->setEnabled(!curve || selected);
+    }
+    m_presets->setExclusive(true);
+    m_speed->setEnabled(!curve || selected);
+    if (!curve) return;
+    const auto ease = m_timeline->ease();
+    m_ease->setExclusive(false);
+    for (int i = 0; i < int(std::size(kEases)); ++i) m_ease->button(i)->setChecked(ease && *ease == kEases[i]);
+    m_ease->setExclusive(true);
+    m_curveHint->setText(!m_timeline->hasSelection() ? tr("Click a part of the graph to change it, or double-click to add a point.")
+                         : selected ? tr("Drag the part or its points, or set its speed above.") : tr("Drag the yellow handles to shape this ramp."));
+    m_easeRow->setEnabled(haveFile);
+}
 
 AVRational MainWindow::outputFps() const {
     const QString text = m_fps->currentText().trimmed().replace(',', '.');
@@ -666,11 +782,11 @@ InterpolationSettings MainWindow::interpolation() const {
 
 TimeMap MainWindow::mapFor(const MediaInfo& info, bool wholeFile) const {
     const double in = wholeFile ? 0 : m_in, out = wholeFile ? info.duration : m_out;
-    if (!m_ramp->isChecked() || m_timeline->keys().empty()) return TimeMap::constant(in, out, speed());
+    if (!curved() || m_timeline->keys().empty()) return TimeMap::constant(in, out, m_constantSpeed);
     auto keys = m_timeline->keys();
     if (wholeFile && m_info.duration > 0)   // batch: stretch the curve to each clip
         for (auto& k : keys) k.time *= info.duration / m_info.duration;
-    return TimeMap::ramp(in, out, keys, m_smooth->isChecked());
+    return TimeMap::curve(in, out, keys);
 }
 
 TimeMap MainWindow::currentMap() const { return mapFor(m_info, false); }
@@ -680,9 +796,8 @@ bool MainWindow::automatic() const { return m_control->checkedId() == 0; }
 void MainWindow::resetSettings() {
     m_restoring = true;     // one update at the end instead of one per control
     m_control->button(0)->setChecked(true);
-    setSpeed(kDefaultSpeed);
-    m_ramp->setChecked(false);
-    m_smooth->setChecked(true);
+    m_constantSpeed = kDefaultSpeed;
+    m_speedMode->button(0)->setChecked(true);
     m_mode->setCurrentIndex(0);
     m_quality->button(1)->setChecked(true);
     m_artifacts->setValue(60);
@@ -701,7 +816,7 @@ void MainWindow::resetSettings() {
 }
 
 bool MainWindow::isReset() const {
-    return automatic() && speed() == kDefaultSpeed && !m_ramp->isChecked() && m_smooth->isChecked() && m_mode->currentIndex() == 0 &&
+    return automatic() && m_constantSpeed == kDefaultSpeed && !curved() && m_mode->currentIndex() == 0 &&
            m_quality->checkedId() == 1 && m_artifacts->value() == 60 && m_scene->isChecked() && m_sceneSensitivity->value() == 50 &&
            m_fps->currentText() == "60" && m_resolution->currentIndex() == 0 && m_format->currentIndex() == 0 && m_encodeQuality->value() == 80 &&
            m_encoder->currentIndex() == 0 && m_encodeSpeed->currentIndex() == 1 && m_gpuDecode->isChecked() && !m_gpuFlow->isChecked();
@@ -709,22 +824,15 @@ bool MainWindow::isReset() const {
 
 void MainWindow::settingsEdited() {
     if (m_restoring) return;
-    const bool ramp = m_ramp->isChecked(), haveFile = !m_info.path.isEmpty();
+    const bool curve = curved(), haveFile = !m_info.path.isEmpty();
     const auto mode = InterpolationMode(m_mode->currentIndex());
     const bool motion = mode == InterpolationMode::OpticalFlow || mode == InterpolationMode::MotionCompensated;
-    m_speed->setVisible(!ramp);
-    m_presetRow->setVisible(!ramp);
-    m_presets->setExclusive(false);     // no button is lit for speeds in between
-    for (int i = 0; i < int(std::size(kPresets)); ++i) m_presets->button(i)->setChecked(std::abs(speed() - kPresets[i]) < 0.001);
-    m_presets->setExclusive(true);
+    m_curvePanel->setVisible(curve);
+    m_speedMode->button(1)->setEnabled(haveFile);
     m_custom->setVisible(!automatic());
     m_customAdvanced->setVisible(!automatic());
     m_autoNote->setVisible(automatic());
     m_reset->setEnabled(!isReset());
-    m_speedLabel->setText(ramp ? tr("Ramp") : formatSpeed(speed()));
-    m_smooth->setVisible(ramp);
-    m_rampHint->setVisible(ramp);
-    m_ramp->setEnabled(haveFile);
     m_interpolationOptions->setVisible(motion);
     m_scene->setVisible(mode != InterpolationMode::Repeat);
     m_sceneSensitivity->setEnabled(m_scene->isChecked() && mode != InterpolationMode::Repeat);
@@ -735,8 +843,8 @@ void MainWindow::settingsEdited() {
     m_encodeSpeed->setEnabled(!prores);
     m_export->setEnabled(haveFile);
     m_addToQueue->setEnabled(haveFile);
-    m_timeline->setRampVisible(ramp);
-    m_timeline->setSmooth(m_smooth->isChecked());
+    m_timeline->setRampVisible(curve);
+    updateSpeedControls();
     if (haveFile) {
         PreviewSettings s;
         const ExportSettings job = settingsFor(m_info, currentMap());
@@ -768,11 +876,13 @@ void MainWindow::updateSummary() {
     m_fewFrames->setVisible(real < kFewSourceFrames);
     if (real < kFewSourceFrames) {
         const double better = std::min(1.0, std::ceil(3 / m_info.frameRate * 20) / 20);
-        m_fewFrames->setText(tr("Only %1 real frames per second at this speed, so fast motion can look wrong. %2 or faster is safer.").arg(QString::number(real, 'f', 1), formatSpeed(better)));
+        m_fewFrames->setText((curved() ? tr("Only %1 real frames per second in the slowest part, so fast motion can look wrong. %2 or faster is safer.")
+                                      : tr("Only %1 real frames per second at this speed, so fast motion can look wrong. %2 or faster is safer.")).arg(QString::number(real, 'f', 1), formatSpeed(better)));
     }
     m_autoNote->setText(tr("%1, %2 fps, %3").arg(job.interpolation.quality == Quality::High ? tr("Optical flow, high") : tr("Optical flow, balanced"),
                                                  QString::number(av_q2d(job.fps), 'g', 5), job.encoder.codec == VideoCodec::Hevc ? tr("HEVC 10-bit") : tr("H.264")));
     m_summary->setText(tr("%1 becomes %2, %3 frames").arg(formatTime(m_out - m_in), formatTime(map.duration()), locale().toString(qlonglong(RenderPipeline::frameCount(map, job.fps)))));
+    if (curved() && !m_timeline->selectedSpeed()) updateSpeedControls();     // follows the playhead
     m_timeLabel->setText(tr("%1 / %2").arg(formatTime(map.outputAt(m_position)), formatTime(map.duration())));
     const QString text = QString("%1   %2×%3, %4 fps, %5").arg(QFileInfo(m_info.path).fileName()).arg(m_info.width).arg(m_info.height)
         .arg(QString::number(m_info.frameRate, 'g', 5), m_info.videoCodec.toUpper());
@@ -825,7 +935,7 @@ ExportSettings MainWindow::makeJob(const MediaInfo& info, const TimeMap& map) co
 QString MainWindow::uniqueOutput(const ExportSettings& job) const {
     const QFileInfo source(job.input);
     const QString folder = m_folder->text().trimmed().isEmpty() ? source.absolutePath() : QDir::fromNativeSeparators(m_folder->text().trimmed());
-    const QString speedText = m_ramp->isChecked() ? QString("ramp") : QString::number(job.map.speedAt(job.map.inPoint()), 'f', 2) + "x";
+    const QString speedText = curved() ? QString("curve") : QString::number(job.map.speedAt(job.map.inPoint()), 'f', 2) + "x";
     const QString base = QString("%1_%2_%3fps").arg(source.completeBaseName(), speedText, QString::number(av_q2d(job.fps), 'g', 5));
     const QString extension = automatic() ? "mp4" : kFormats[std::max(0, m_format->currentIndex())].extension;
     QString path = QDir(folder).filePath(base + "." + extension);
@@ -905,13 +1015,12 @@ void MainWindow::saveSettings() const {
     if (m_restoring) return;
     QSettings s;
     s.setValue("auto", automatic());
-    s.setValue("speed", speed());
+    s.setValue("speed", m_constantSpeed);
     s.setValue("mode", m_mode->currentIndex());
     s.setValue("quality", m_quality->checkedId());
     s.setValue("artifacts", m_artifacts->value());
     s.setValue("sceneDetection", m_scene->isChecked());
     s.setValue("sceneSensitivity", m_sceneSensitivity->value());
-    s.setValue("smoothRamp", m_smooth->isChecked());
     s.setValue("fps", m_fps->currentText());
     s.setValue("format", m_format->currentIndex());
     s.setValue("audio", m_audio->currentIndex());
@@ -936,13 +1045,12 @@ void MainWindow::restoreSettings() {
         if (i >= 0 && i < c->count()) c->setCurrentIndex(i);
     };
     m_control->button(s.value("auto", true).toBool() ? 0 : 1)->setChecked(true);
-    setSpeed(std::clamp(s.value("speed", kDefaultSpeed).toDouble(), TimeMap::kMinSpeed, TimeMap::kMaxSpeed));
+    m_constantSpeed = std::clamp(s.value("speed", kDefaultSpeed).toDouble(), TimeMap::kMinSpeed, TimeMap::kMaxSpeed);
     combo(m_mode, "mode");
     if (auto* b = m_quality->button(s.value("quality", 1).toInt())) b->setChecked(true);
     m_artifacts->setValue(s.value("artifacts", 60).toInt());
     m_scene->setChecked(s.value("sceneDetection", true).toBool());
     m_sceneSensitivity->setValue(s.value("sceneSensitivity", 50).toInt());
-    m_smooth->setChecked(s.value("smoothRamp", true).toBool());
     m_fps->setCurrentText(s.value("fps", "60").toString());
     combo(m_format, "format");
     combo(m_audio, "audio");
