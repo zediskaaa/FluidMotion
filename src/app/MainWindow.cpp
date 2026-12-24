@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "EaseGraph.h"
 #include "QueueView.h"
 #include "Theme.h"
 
@@ -14,6 +15,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
@@ -299,7 +301,7 @@ QWidget* MainWindow::buildSettingsPage() {
     speedRow->addStretch();
     m_speedMode = new QButtonGroup(this);
     m_speedModeRow = segments(m_speedMode, { tr("Constant"), tr("Curve") }, 0);
-    m_speedMode->button(1)->setToolTip(tr("Normal speed in some parts, slow motion in others"));
+    m_speedMode->button(1)->setToolTip(tr("Keyframes with normal speed in some parts and slow motion in others"));
     speedRow->addWidget(m_speedModeRow, 0, Qt::AlignVCenter);
     v->addLayout(speedRow);
     m_speed = slider(0, 1000, sliderFromSpeed(kDefaultSpeed), tr("Playback speed"));
@@ -315,18 +317,19 @@ QWidget* MainWindow::buildSettingsPage() {
     auto* curve = new QVBoxLayout(m_curvePanel);
     curve->setContentsMargins(0, 4, 0, 4);
     curve->setSpacing(8);
-    m_curveHint = mutedLabel();
-    m_curveHint->setWordWrap(true);
-    m_curveHint->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    m_curveHint->setMinimumHeight(2 * fontMetrics().lineSpacing() + 2);     // the controls below stay put when the text changes
-    curve->addWidget(m_curveHint);
-    m_addSlow = new QPushButton(tr("Add slow part"));
-    m_addSlow->setToolTip(tr("Slow motion at the playhead (S)"));
-    m_addSlow->setFocusPolicy(Qt::TabFocus);
-    curve->addWidget(m_addSlow);
-    auto* easeRow = new QHBoxLayout;
-    easeRow->addWidget(new QLabel(tr("Easing")));
-    easeRow->addStretch();
+    auto* keyRow = new QHBoxLayout;
+    keyRow->setSpacing(4);
+    m_previousKey = iconButton(theme::StepBack, tr("Previous keyframe (Shift+K)"));
+    m_nextKey = iconButton(theme::StepForward, tr("Next keyframe (Ctrl+K)"));
+    m_keyframe = new QPushButton;
+    m_keyframe->setToolTip(tr("At the playhead (K)"));
+    m_keyframe->setFocusPolicy(Qt::TabFocus);
+    keyRow->addWidget(m_previousKey);
+    keyRow->addWidget(m_keyframe, 1);
+    keyRow->addWidget(m_nextKey);
+    curve->addLayout(keyRow);
+    m_easeGraph = new EaseGraph;
+    curve->addWidget(m_easeGraph);
     m_ease = new QButtonGroup(this);
     m_easeRow = segments(m_ease, { "", "", "", "", "" }, 1);
     const QString easeNames[] = { tr("Linear"), tr("Smooth"), tr("Ease in"), tr("Ease out"), tr("Sharp") };
@@ -337,28 +340,28 @@ QWidget* MainWindow::buildSettingsPage() {
         b->setToolTip(easeNames[i]);
         b->setAccessibleName(easeNames[i]);
     }
-    easeRow->addWidget(m_easeRow);
-    curve->addLayout(easeRow);
-    auto* tiles = new QGridLayout;
-    tiles->setSpacing(6);
+    curve->addWidget(m_easeRow);
+    auto* startRow = new QHBoxLayout;
+    m_addSlow = new QPushButton(tr("Add slow part"));
+    m_addSlow->setToolTip(tr("Slow motion at the playhead (S)"));
+    m_addSlow->setFocusPolicy(Qt::TabFocus);
+    auto* presets = new QPushButton(tr("Presets"));
+    presets->setFocusPolicy(Qt::TabFocus);
+    auto* menu = new QMenu(presets);
+    menu->setToolTipsVisible(true);
     const QString presetNames[] = { tr("Hero"), tr("Bullet"), tr("Montage"), tr("Pulse"), tr("Slow start"), tr("Slow end") };
     const QString presetTips[] = { tr("One slow part in the middle"), tr("A sudden, very slow moment"), tr("Two slow parts"),
                                    tr("Three short dips"), tr("Slow, then normal"), tr("Normal, then slow") };
     for (int i = 0; i < kSpeedPresets; ++i) {
-        auto* b = new QToolButton;
         const auto keys = presetKeys(SpeedPreset(i), 0, 1);
-        b->setIcon(curveIcon({ 56, 24 }, [&](double x) { return 1 + std::log(TimeMap::speedFromKeys(keys, x)) / std::log(10.0); }));
-        b->setIconSize({ 56, 24 });
-        b->setText(presetNames[i]);
-        b->setToolTip(presetTips[i]);
-        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        b->setObjectName("tile");
-        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        b->setFocusPolicy(Qt::TabFocus);
-        tiles->addWidget(b, i / 3, i % 3);
-        connect(b, &QToolButton::clicked, this, [this, i] { m_timeline->applyPreset(SpeedPreset(i)); });
+        auto* action = menu->addAction(curveIcon({ 48, 20 }, [&](double x) { return 1 + std::log(TimeMap::speedFromKeys(keys, x)) / std::log(10.0); }), presetNames[i]);
+        action->setToolTip(presetTips[i]);
+        connect(action, &QAction::triggered, this, [this, i] { m_timeline->applyPreset(SpeedPreset(i)); });
     }
-    curve->addLayout(tiles);
+    presets->setMenu(menu);
+    startRow->addWidget(m_addSlow, 1);
+    startRow->addWidget(presets, 1);
+    curve->addLayout(startRow);
     v->addWidget(m_curvePanel);
     m_summary = mutedLabel();
     v->addWidget(m_summary);
@@ -545,7 +548,13 @@ QWidget* MainWindow::buildSettingsPage() {
         settingsEdited();
     });
     connect(m_ease, &QButtonGroup::idClicked, this, [this](int i) { m_timeline->setEase(kEases[i]); });
+    connect(m_easeGraph, &EaseGraph::easeDragged, this, [this](const Ease& ease) { m_timeline->setEase(ease, true); });
+    connect(m_easeGraph, &EaseGraph::released, this, [this] { m_timeline->endEdit(); });
+    connect(m_keyframe, &QPushButton::clicked, this, [this] { m_timeline->toggleKeyframe(); });
+    connect(m_previousKey, &QToolButton::clicked, this, [this] { m_timeline->stepKeyframe(-1); });
+    connect(m_nextKey, &QToolButton::clicked, this, [this] { m_timeline->stepKeyframe(1); });
     connect(m_addSlow, &QPushButton::clicked, this, &MainWindow::addSlowPart);
+
 
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
@@ -629,6 +638,9 @@ void MainWindow::buildShortcuts() {
     add(Qt::Key_O, [this] { setTrimPoint(false); });
     add(Qt::Key_M, [this] { m_muteButton->toggle(); });
     add(Qt::Key_Delete, [this] { m_timeline->removeSelected(); });
+    add(Qt::Key_K, [this] { m_timeline->toggleKeyframe(); });
+    add(Qt::SHIFT | Qt::Key_K, [this] { m_timeline->stepKeyframe(-1); });
+    add(Qt::CTRL | Qt::Key_K, [this] { m_timeline->stepKeyframe(1); });
     add(Qt::Key_S, [this] { addSlowPart(); });
     add(QKeySequence::Undo, [this] { m_timeline->undo(); });
     add(Qt::CTRL | Qt::Key_Y, [this] { m_timeline->redo(); });
@@ -734,7 +746,7 @@ void MainWindow::addSlowPart() {
 }
 
 void MainWindow::updateSpeedControls() {
-    const bool haveFile = !m_info.path.isEmpty(), curve = curved();
+    const bool curve = curved();
     const auto selected = m_timeline->selectedSpeed();
     const double value = !curve ? m_constantSpeed : selected ? *selected : TimeMap::speedFromKeys(m_timeline->keys(), m_position);
     m_speedLabel->setText(formatSpeed(value));
@@ -755,9 +767,14 @@ void MainWindow::updateSpeedControls() {
     m_ease->setExclusive(false);
     for (int i = 0; i < int(std::size(kEases)); ++i) m_ease->button(i)->setChecked(ease && *ease == kEases[i]);
     m_ease->setExclusive(true);
-    m_curveHint->setText(!m_timeline->hasSelection() ? tr("Click a part of the graph to change it, or double-click to add a point.")
-                         : selected ? tr("Drag the part or its points, or set its speed above.") : tr("Drag the yellow handles to shape this ramp."));
-    m_easeRow->setEnabled(haveFile);
+    const auto here = m_timeline->keyframeAtPlayhead();
+    m_keyframe->setText(QString(QChar(0x25C6)) + "  " + (here ? tr("Remove keyframe") : tr("Add keyframe")));
+    m_keyframe->setEnabled(!here || m_timeline->keys().size() > 1);
+    m_previousKey->setEnabled(m_timeline->neighbour(-1).has_value());
+    m_nextKey->setEnabled(m_timeline->neighbour(1).has_value());
+    if (const auto ramp = m_timeline->selectedRamp()) m_easeGraph->showRamp(m_timeline->keys()[*ramp], m_timeline->keys()[*ramp + 1]);
+    else m_easeGraph->showText(!m_timeline->hasSelection() ? tr("Click between two keyframes to open their graph.\n\nThe buttons below shape all parts at once.")
+                               : tr("Set the speed above.\n\nClick where the speed changes to open its graph."));
 }
 
 AVRational MainWindow::outputFps() const {
@@ -882,7 +899,7 @@ void MainWindow::updateSummary() {
     m_autoNote->setText(tr("%1, %2 fps, %3").arg(job.interpolation.quality == Quality::High ? tr("Optical flow, high") : tr("Optical flow, balanced"),
                                                  QString::number(av_q2d(job.fps), 'g', 5), job.encoder.codec == VideoCodec::Hevc ? tr("HEVC 10-bit") : tr("H.264")));
     m_summary->setText(tr("%1 becomes %2, %3 frames").arg(formatTime(m_out - m_in), formatTime(map.duration()), locale().toString(qlonglong(RenderPipeline::frameCount(map, job.fps)))));
-    if (curved() && !m_timeline->selectedSpeed()) updateSpeedControls();     // follows the playhead
+    if (curved()) updateSpeedControls();     // follows the playhead
     m_timeLabel->setText(tr("%1 / %2").arg(formatTime(map.outputAt(m_position)), formatTime(map.duration())));
     const QString text = QString("%1   %2×%3, %4 fps, %5").arg(QFileInfo(m_info.path).fileName()).arg(m_info.width).arg(m_info.height)
         .arg(QString::number(m_info.frameRate, 'g', 5), m_info.videoCodec.toUpper());

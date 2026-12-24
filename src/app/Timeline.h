@@ -36,9 +36,9 @@ private:
 };
 
 /// Source timeline: thumbnails, trim handles, playhead and, below them on the same time axis, the
-/// speed graph. Wheel zooms, Shift+wheel or middle drag pans.
+/// speed keyframes. Wheel zooms, Shift+wheel or middle drag pans.
 ///
-/// A "part" is the stretch between two neighbouring points, numbered by its first point.
+/// A "part" is the stretch between two neighbouring keyframes, numbered by its first one.
 class Timeline : public QWidget {
     Q_OBJECT
 public:
@@ -59,18 +59,26 @@ public:
     bool removeSelected();
     void undo();
     void redo();
-    /// Speed of the selected point or level part.
+    /// Adds a keyframe at the playhead without changing the motion, or removes the one that is there.
+    void toggleKeyframe();
+    std::optional<int> keyframeAtPlayhead() const;
+    std::optional<int> neighbour(int direction) const;      ///< the next keyframe before or after the playhead
+    void stepKeyframe(int direction);                       ///< selects it and moves the playhead there
+    /// Speed of the selected keyframe or level part.
     std::optional<double> selectedSpeed() const;
     void setSelectedSpeed(double speed);
-    /// Easing of the selection, or of the whole curve if nothing is selected. Empty if it is mixed.
+    /// First keyframe of the selected part, if the speed changes along it.
+    std::optional<int> selectedRamp() const;
+    /// Easing of the selection, or of all parts if nothing is selected. Empty if it is mixed.
     std::optional<fm::Ease> ease() const;
-    void setEase(const fm::Ease& ease);
+    void setEase(const fm::Ease& ease, bool dragging = false);
+    void endEdit() { m_lastEdit.clear(); }      ///< the next change is an undo step of its own
     bool hasSelection() const { return m_point >= 0 || m_part >= 0; }
     void clearSelection();
 
     // Where things are drawn, also for tests.
-    QPointF pointPosition(int key) const;
-    QPointF handlePosition(int part, bool second) const;
+    QPointF keyframePosition(int key) const;
+    QPointF partCentre(int part) const { return (keyframePosition(part) + keyframePosition(part + 1)) / 2; }
 
 signals:
     void seekRequested(double seconds);
@@ -88,18 +96,16 @@ protected:
     void contextMenuEvent(QContextMenuEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void leaveEvent(QEvent*) override;
-    QSize sizeHint() const override { return { 600, m_ramp ? 288 : 128 }; }
-    QSize minimumSizeHint() const override { return { 300, m_ramp ? 228 : 128 }; }
+    QSize sizeHint() const override { return { 600, m_ramp ? 186 : 128 }; }
+    QSize minimumSizeHint() const override { return { 300, m_ramp ? 186 : 128 }; }
 
 private:
-    enum Drag { None, Seek, TrimIn, TrimOut, Point, Part, Handle, Pan };
-    struct Hit { Drag kind = Seek; int index = -1; bool second = false; };
+    enum Drag { None, Seek, TrimIn, TrimOut, Point, Part, Pan };
+    struct Hit { Drag kind = Seek; int index = -1; };
     QRectF strip() const;
-    QRectF graph() const;
+    QRectF lane() const;
     double xAt(double t) const;
     double timeAt(double x) const;
-    double yForSpeed(double speed) const;
-    double speedForY(double y) const;
     bool level(int part) const;
     bool dip(int part) const;                   ///< level and slower than what surrounds it
     std::vector<int> easedParts() const;        ///< the ramps that easing applies to
@@ -107,7 +113,7 @@ private:
     void remember(const QString& edit = {});    ///< undo step; equal names in a row count as one
     void restore(std::vector<std::vector<fm::SpeedKey>>& from, std::vector<std::vector<fm::SpeedKey>>& to);
     void dragPart(QPointF pt);
-    void paintGraph(QPainter& p) const;
+    void paintLane(QPainter& p) const;
     Hit hitTest(QPointF p) const;
     void setView(double start, double span);
     void requestThumbnails();
@@ -127,6 +133,5 @@ private:
     Hit m_hit;
     QPointF m_press;
     std::vector<fm::SpeedKey> m_pressKeys;
-    Qt::Orientations m_axis;
     double m_panStart = 0, m_panX = 0;
 };

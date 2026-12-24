@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.3.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.3.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.4.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.4.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
@@ -21,13 +21,13 @@ Neither the installer nor the program is code-signed, so Windows SmartScreen may
 
 Drop several files at once, or press **Batch**, to queue them all with the current settings. In Auto each video gets its own.
 
-**Speed curves.** Choose *Curve* to mix normal speed and slow motion in one video. A graph opens under the timeline, with time across and speed upwards.
+**Speed curves.** Choose *Curve* to mix normal speed and slow motion in one video. A lane with keyframes (◆) opens under the timeline. It is grey at normal speed and more purple the slower it gets.
 
-- Start from a preset (*Hero*, *Bullet*, *Montage*, *Pulse*, *Slow start*, *Slow end*), or put the playhead on a moment and press **Add slow part** (S).
-- Click a slow part to select it. Drag it up or down to change its speed, sideways to move it together with its ramps, or use the slider and speed buttons.
-- Drag a point to move only that point. Double-click adds one; Delete removes the selected point or slow part.
-- *Easing* sets how the speed changes between points: linear, smooth, ease in, ease out or sharp. Drag the yellow handles for a shape of your own. With nothing selected, the buttons apply to the whole curve.
-- Ctrl+Z and Ctrl+Y undo and redo changes to the curve.
+- Start from **Presets**, or put the playhead on a moment and press **Add slow part** (S).
+- **Add keyframe** (K) marks the playhead without changing the motion; the arrows beside it go from keyframe to keyframe. Double-clicking the lane also adds one.
+- Click a keyframe or a slow part, then set its speed with the slider or the speed buttons. Drag a keyframe to move it, or a slow part to move it together with its ramps. Delete removes the selection.
+- Click between two keyframes with different speeds to open the graph of that part alone. Drag its two yellow handles, or pick linear, smooth, ease in, ease out or sharp. With nothing selected, these buttons shape all parts.
+- Ctrl+Z and Ctrl+Y undo and redo.
 
 1× is the fastest speed; the curve does not speed video up. In a batch, the curve is stretched to the length of each video.
 
@@ -41,8 +41,10 @@ Drop several files at once, or press **Batch**, to queue them all with the curre
 | Home / End | Start or end of the trimmed range |
 | I / O | Trim start or end at the playhead |
 | M | Mute the preview |
+| K | Add or remove a keyframe at the playhead |
+| Shift+K / Ctrl+K | Previous or next keyframe |
 | S | Add a slow part at the playhead |
-| Delete | Remove the selected point or slow part |
+| Delete | Remove the selected keyframe or slow part |
 | Ctrl+Z / Ctrl+Y | Undo or redo changes to the speed curve |
 | Ctrl+E | Export |
 | Wheel, Shift+wheel | Zoom or pan the timeline |

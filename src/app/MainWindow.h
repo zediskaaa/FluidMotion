@@ -6,6 +6,7 @@
 
 #include <QMainWindow>
 
+class EaseGraph;
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
@@ -97,8 +98,10 @@ private:
     QPushButton *m_export, *m_addToQueue;
     QLabel *m_autoNote, *m_fewFrames;
     QPushButton* m_reset;
-    QLabel *m_artifactsValue, *m_qualityValue, *m_curveHint;
+    QLabel *m_artifactsValue, *m_qualityValue;
     QWidget *m_custom, *m_customAdvanced, *m_curvePanel, *m_speedModeRow, *m_easeRow;
-    QPushButton* m_addSlow;
+    QPushButton *m_addSlow, *m_keyframe;
+    QToolButton *m_previousKey, *m_nextKey;
+    EaseGraph* m_easeGraph;
     QWidget *m_advanced, *m_interpolationOptions, *m_transport;
 };

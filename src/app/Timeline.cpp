@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 using namespace fm;
 
@@ -138,20 +139,10 @@ void Timeline::clear() {
 }
 
 QRectF Timeline::strip() const { return { kMargin, kRuler, width() - 2 * kMargin, kStrip }; }
-QRectF Timeline::graph() const { return { kMargin, kRuler + kStrip + 10, width() - 2 * kMargin, height() - kRuler - kStrip - 18 }; }
+QRectF Timeline::lane() const { return { kMargin, kRuler + kStrip + 10, width() - 2 * kMargin, 30 }; }
 double Timeline::xAt(double t) const { return strip().left() + (t - m_viewStart) / m_viewSpan * strip().width(); }
 double Timeline::timeAt(double x) const { return std::clamp(m_viewStart + (x - strip().left()) / strip().width() * m_viewSpan, 0.0, m_info.duration); }
 double Timeline::minimumTrim() const { return std::min(m_info.duration, std::max(0.05, 2 / std::max(m_info.frameRate, 1.0))); }
-
-// The speed axis is logarithmic, so 0.05x to 0.1x gets as much room as 0.5x to 1x.
-double Timeline::yForSpeed(double speed) const {
-    const double f = std::log(speed / TimeMap::kMinSpeed) / std::log(TimeMap::kMaxSpeed / TimeMap::kMinSpeed);
-    return graph().bottom() - 12 - f * (graph().height() - 24);
-}
-double Timeline::speedForY(double y) const {
-    const double f = std::clamp((graph().bottom() - 12 - y) / (graph().height() - 24), 0.0, 1.0);
-    return TimeMap::kMinSpeed * std::pow(TimeMap::kMaxSpeed / TimeMap::kMinSpeed, f);
-}
 
 void Timeline::setPosition(double seconds) {
     m_position = seconds;
@@ -244,7 +235,7 @@ void Timeline::paintEvent(QPaintEvent*) {
 
     p.restore();
 
-    if (m_ramp) paintGraph(p);
+    if (m_ramp) paintLane(p);
 
     // Trim range
     const double left = xAt(m_in), right = xAt(m_out);
@@ -273,93 +264,109 @@ void Timeline::paintEvent(QPaintEvent*) {
     }
 }
 
-void Timeline::paintGraph(QPainter& p) const {
-    const QRectF g = graph();
+/// Neutral at normal speed, more purple the slower it gets.
+static QColor speedColor(double speed) {
+    const double slow = std::log(speed) / std::log(TimeMap::kMinSpeed);
+    const auto mix = [&](int a, int b) { return int(a + (b - a) * slow); };
+    return slow < 0.005 ? theme::kRaised : QColor(mix(0x3b, 0x8a), mix(0x33, 0x5c), mix(0x5e, 0xf0));
+}
+
+void Timeline::paintLane(QPainter& p) const {
+    if (m_keys.empty()) return;
+    const QRectF l = lane();
+    const int last = int(m_keys.size()) - 1;
     QPainterPath frame;
-    frame.addRoundedRect(g, 6, 6);
+    frame.addRoundedRect(l, 6, 6);
     p.save();
     p.setClipPath(frame);
-    p.fillRect(g, theme::kWindow);
-    for (const double v : { 1.0, 0.5, 0.25, 0.1, 0.05 }) {
-        const double y = yForSpeed(v);
-        p.setPen(QPen(theme::kLine, 1));
-        p.drawLine(QPointF(g.left(), y), QPointF(g.right(), y));
-    }
-    if (m_part >= 0 && m_part + 1 < int(m_keys.size()))
-        p.fillRect(QRectF(QPointF(xAt(m_keys[m_part].time), g.top()), QPointF(xAt(m_keys[m_part + 1].time), g.bottom())), QColor(157, 123, 245, 30));
-
-    QPainterPath curve;
-    for (double x = g.left(); x <= g.right(); x += 1) {
-        const QPointF pt(x, yForSpeed(TimeMap::speedFromKeys(m_keys, m_viewStart + (x - g.left()) / g.width() * m_viewSpan)));
-        x == g.left() ? curve.moveTo(pt) : curve.lineTo(pt);
-    }
-    QPainterPath area = curve;
-    area.lineTo(g.bottomRight());
-    area.lineTo(g.bottomLeft());
-    area.closeSubpath();
-    QLinearGradient fill(g.topLeft(), g.bottomLeft());
-    fill.setColorAt(0, QColor(157, 123, 245, 70));
-    fill.setColorAt(1, QColor(157, 123, 245, 12));
-    p.fillPath(area, fill);
-    p.setPen(QPen(theme::kAccent, 2));
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(curve);
-
-    p.setPen(theme::kMuted);
-    for (const double v : { 1.0, 0.5, 0.25, 0.1 })
-        p.drawText(QRectF(g.left() + 6, yForSpeed(v) + 1, 60, 14), Qt::AlignLeft | Qt::AlignVCenter, QString::number(v) + QChar(0x00D7));
-    // Level parts carry their speed, except where the axis already says it.
-    p.setPen(theme::kText);
-    for (int i = 0; i + 1 < int(m_keys.size()); ++i) {
-        const double x0 = xAt(m_keys[i].time), x1 = xAt(m_keys[i + 1].time), y = yForSpeed(m_keys[i].speed);
-        if (!level(i) || x1 - x0 < 44) continue;
-        p.drawText(QRectF(x0, y > g.center().y() ? y - 19 : y + 4, x1 - x0, 15), Qt::AlignCenter, formatSpeed(m_keys[i].speed));
-    }
-    p.fillRect(QRectF(g.left(), g.top(), std::max(0.0, xAt(m_in) - g.left()), g.height()), QColor(12, 12, 15, 170));
-    p.fillRect(QRectF(xAt(m_out), g.top(), std::max(0.0, g.right() - xAt(m_out)), g.height()), QColor(12, 12, 15, 170));
-    p.setClipRect(g.adjusted(-8, 0, 8, 0));     // points at the very start and end stay whole
-
-    if (hasSelection())
-        for (const int i : easedParts())
-            for (const bool second : { false, true }) {
-                const QPointF from = pointPosition(second ? i + 1 : i), to = handlePosition(i, second);
-                p.setPen(QPen(theme::kMuted, 1));
-                p.drawLine(from, to);
-                p.setPen(Qt::NoPen);
-                p.setBrush(theme::kWarning);
-                p.drawEllipse(to, 4, 4);
-            }
-    for (int i = 0; i < int(m_keys.size()); ++i) {
-        const bool active = i == m_point || (m_part >= 0 && (i == m_part || i == m_part + 1));
-        p.setPen(QPen(theme::kAccent, 2));
-        p.setBrush(active ? theme::kAccent : theme::kText);
-        p.drawEllipse(pointPosition(i), active ? 6 : 5, active ? 6 : 5);
-    }
-    if (m_point >= 0) {
-        const QPointF c = pointPosition(m_point);
-        const QString text = formatSpeed(m_keys[m_point].speed);
-        QRectF box(0, 0, p.fontMetrics().horizontalAdvance(text) + 12, 18);
-        box.moveCenter({ std::clamp(c.x(), g.left() + box.width() / 2, g.right() - box.width() / 2), c.y() < g.center().y() ? c.y() + 19 : c.y() - 19 });
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0, 0, 0, 190));
-        p.drawRoundedRect(box, 4, 4);
+    p.setPen(Qt::NoPen);
+    const auto block = [&](double x0, double x1, const QBrush& brush) { if (x1 > x0) p.fillRect(QRectF(x0, l.top(), x1 - x0, l.height()), brush); };
+    // Before the first and after the last keyframe the speed is held.
+    const auto held = [&](double x0, double x1, double speed) {
+        block(x0, x1, speedColor(speed));
+        if (x1 - x0 < p.fontMetrics().horizontalAdvance(formatSpeed(speed)) + 22) return;
         p.setPen(theme::kText);
-        p.drawText(box, Qt::AlignCenter, text);
+        p.drawText(QRectF(x0, l.top(), x1 - x0, l.height()), Qt::AlignCenter, formatSpeed(speed));
+    };
+    held(l.left(), std::min(l.right(), xAt(m_keys[0].time)), m_keys[0].speed);
+    held(std::max(l.left(), xAt(m_keys[last].time)), l.right(), m_keys[last].speed);
+    for (int i = 0; i < last; ++i) {
+        const double x0 = xAt(m_keys[i].time), x1 = xAt(m_keys[i + 1].time);
+        if (x1 < l.left() || x0 > l.right()) continue;
+        QLinearGradient colors(x0, 0, x1, 0);
+        for (int k = 0; k <= 8; ++k) colors.setColorAt(k / 8.0, speedColor(TimeMap::speedFromKeys(m_keys, m_keys[i].time + (m_keys[i + 1].time - m_keys[i].time) * k / 8)));
+        block(x0, x1, colors);
+        const QPointF c = partCentre(i);
+        if (level(i)) {
+            const QString text = formatSpeed(m_keys[i].speed);
+            if (x1 - x0 < p.fontMetrics().horizontalAdvance(text) + 22) continue;
+            p.setPen(theme::kText);
+            p.drawText(QRectF(x0, l.top(), x1 - x0, l.height()), Qt::AlignCenter, text);
+        } else if (x1 - x0 >= 48) {
+            // The shape of the ramp, small. Clicking it opens the large graph.
+            const QRectF chip(c.x() - 14, c.y() - 9, 28, 18), g = chip.adjusted(6, 5, -6, -5);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(12, 12, 15, 170));
+            p.drawRoundedRect(chip, 5, 5);
+            const bool faster = m_keys[i + 1].speed > m_keys[i].speed;
+            const auto at = [&](double x, double y) { return QPointF(g.left() + x * g.width(), faster ? g.bottom() - y * g.height() : g.top() + y * g.height()); };
+            const Ease& e = m_keys[i].ease;
+            QPainterPath curve(at(0, 0));
+            curve.cubicTo(at(e.x1, e.y1), at(e.x2, e.y2), at(1, 1));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(theme::kText, 1.5));
+            p.drawPath(curve);
+        }
+    }
+    p.fillRect(QRectF(l.left(), l.top(), std::max(0.0, xAt(m_in) - l.left()), l.height()), QColor(12, 12, 15, 170));
+    p.fillRect(QRectF(xAt(m_out), l.top(), std::max(0.0, l.right() - xAt(m_out)), l.height()), QColor(12, 12, 15, 170));
+    p.restore();
+
+    p.save();
+    p.setClipRect(QRectF(l.left() - 9, l.top() - 4, l.width() + 18, height() - l.top() + 4));
+    if (m_part >= 0 && m_part < last) {
+        p.setBrush(QColor(255, 255, 255, 22));
+        p.setPen(QPen(theme::kAccent, 2));
+        p.drawRoundedRect(QRectF(QPointF(xAt(m_keys[m_part].time), l.top()), QPointF(xAt(m_keys[m_part + 1].time), l.bottom())), 3, 3);
+    }
+    const auto diamond = [&](int i) {
+        const bool active = i == m_point;
+        const QPointF c = keyframePosition(i);
+        const double r = active ? 8 : 6.5;
+        p.setPen(QPen(theme::kWindow, 1.5));
+        p.setBrush(active ? theme::kAccent : theme::kText);
+        p.drawPolygon(QPolygonF{ { c.x(), c.y() - r }, { c.x() + r, c.y() }, { c.x(), c.y() + r }, { c.x() - r, c.y() } });
+    };
+    for (int i = 0; i <= last; ++i) if (i != m_point) diamond(i);
+    if (m_point >= 0) diamond(m_point);
+
+    // Speeds below the keyframes, unless a level part beside them already shows it. The selected one always fits.
+    const auto labelled = [&](int i) { return level(i) && xAt(m_keys[i + 1].time) - xAt(m_keys[i].time) >= p.fontMetrics().horizontalAdvance(formatSpeed(m_keys[i].speed)) + 22; };
+    const auto label = [&](int i) {
+        const double w = p.fontMetrics().horizontalAdvance(formatSpeed(m_keys[i].speed));
+        QRectF box(xAt(m_keys[i].time) - w / 2, l.bottom() + 3, w, 14);
+        box.moveLeft(std::clamp(box.left(), l.left(), l.right() - w));
+        return box;
+    };
+    const QRectF reserved = m_point >= 0 ? label(m_point).adjusted(-6, 0, 6, 0) : QRectF();
+    double end = -1e9;
+    for (int i = 0; i <= last; ++i) {
+        const double x = xAt(m_keys[i].time);
+        if (x < l.left() - 1 || x > l.right() + 1) continue;
+        const QRectF box = label(i);
+        if (i != m_point && (labelled(i - 1) || labelled(i) || box.left() < end + 6 || box.intersects(reserved))) continue;
+        p.setPen(i == m_point ? theme::kText : theme::kMuted);
+        p.drawText(box, Qt::AlignCenter | Qt::TextDontClip, formatSpeed(m_keys[i].speed));
+        end = box.right();
     }
     p.restore();
 }
 
-QPointF Timeline::pointPosition(int key) const { return { xAt(m_keys[key].time), yForSpeed(m_keys[key].speed) }; }
-
-QPointF Timeline::handlePosition(int part, bool second) const {
-    const QPointF a = pointPosition(part), b = pointPosition(part + 1);
-    const Ease& e = m_keys[part].ease;
-    return { a.x() + (b.x() - a.x()) * (second ? e.x2 : e.x1), a.y() + (b.y() - a.y()) * (second ? e.y2 : e.y1) };
-}
+QPointF Timeline::keyframePosition(int key) const { return { xAt(m_keys[key].time), lane().center().y() }; }
 
 void Timeline::resizeEvent(QResizeEvent*) { requestThumbnails(); }
 
-// ---------------------------------------------------------------- speed graph
+// ---------------------------------------------------------------- speed keyframes
 
 bool Timeline::level(int i) const { return i >= 0 && i + 1 < int(m_keys.size()) && std::abs(m_keys[i].speed - m_keys[i + 1].speed) < 0.005; }
 bool Timeline::dip(int i) const {
@@ -445,6 +452,59 @@ bool Timeline::addSlowPart(double speed) {
     return true;
 }
 
+std::optional<int> Timeline::keyframeAtPlayhead() const {
+    // Closer than this no second keyframe fits.
+    std::optional<int> found;
+    for (int i = 0; i < int(m_keys.size()); ++i)
+        if (const double d = std::abs(m_keys[i].time - m_position); d <= kMinGap && (!found || d < std::abs(m_keys[*found].time - m_position))) found = i;
+    return found;
+}
+
+void Timeline::toggleKeyframe() {
+    if (!m_ramp || m_info.path.isEmpty() || m_drag != None) return;
+    if (const auto here = keyframeAtPlayhead()) {
+        select(*here, -1);
+        removeSelected();
+        return;
+    }
+    remember();
+    const auto at = std::upper_bound(m_keys.begin(), m_keys.end(), m_position, [](double t, const SpeedKey& k) { return t < k.time; });
+    const int index = int(at - m_keys.begin());
+    SpeedKey key{ m_position, TimeMap::speedFromKeys(m_keys, m_position) };
+    if (index > 0 && level(index - 1)) {
+        key.ease = m_keys[index - 1].ease;
+    } else if (index > 0 && index < int(m_keys.size())) {      // cut the ramp in two that together look like before
+        SpeedKey& before = m_keys[index - 1];
+        std::tie(before.ease, key.ease) = before.ease.split((m_position - before.time) / (m_keys[index].time - before.time));
+    }
+    m_keys.insert(m_keys.begin() + index, key);
+    m_point = index;
+    m_part = -1;
+    emit selectionChanged();
+    emit keysChanged();
+    update();
+}
+
+std::optional<int> Timeline::neighbour(int direction) const {
+    std::optional<int> found;
+    for (int i = 0; i < int(m_keys.size()); ++i) {
+        if (direction > 0 && m_keys[i].time > m_position + 0.005) return i;
+        if (direction < 0 && m_keys[i].time < m_position - 0.005) found = i;
+    }
+    return found;
+}
+
+void Timeline::stepKeyframe(int direction) {
+    const auto to = neighbour(direction);
+    if (!m_ramp || !to || m_drag != None) return;
+    select(*to, -1);
+    emit seekRequested(m_keys[*to].time);
+}
+
+std::optional<int> Timeline::selectedRamp() const {
+    return m_part >= 0 && m_part + 1 < int(m_keys.size()) && !level(m_part) ? std::optional(m_part) : std::nullopt;
+}
+
 std::optional<double> Timeline::selectedSpeed() const {
     if (m_point >= 0) return m_keys[m_point].speed;
     if (level(m_part)) return m_keys[m_part].speed;
@@ -466,10 +526,10 @@ std::optional<Ease> Timeline::ease() const {
     return parts.empty() ? std::nullopt : std::optional(m_keys[parts[0]].ease);
 }
 
-void Timeline::setEase(const Ease& ease) {
+void Timeline::setEase(const Ease& ease, bool dragging) {
     const auto parts = easedParts();
     if (parts.empty() || this->ease() == ease) return;
-    remember();
+    remember(dragging ? "ease" : "");
     for (const int i : parts) m_keys[i].ease = ease;
     emit keysChanged();
     update();
@@ -480,7 +540,14 @@ bool Timeline::removeSelected() {
     if (m_point >= 0) {
         if (m_keys.size() <= 1) return false;
         remember();
+        if (m_point > 0 && m_point + 1 < int(m_keys.size())) {
+            SpeedKey& a = m_keys[m_point - 1];
+            const SpeedKey &k = m_keys[m_point], &b = m_keys[m_point + 1];
+            if (std::abs(a.speed - b.speed) > 0.005)
+                a.ease = Ease::join(a.ease, k.ease, (k.time - a.time) / (b.time - a.time), std::log(k.speed / a.speed) / std::log(b.speed / a.speed));
+        }
         m_keys.erase(m_keys.begin() + m_point);
+
     } else if (dip(m_part)) {
         remember();
         const int first = m_part;       // becomes the point after the removed part
@@ -503,27 +570,13 @@ Timeline::Hit Timeline::hitTest(QPointF pt) const {
         if (std::abs(pt.x() - (xAt(m_out) + kHandle / 2)) <= kHandle) return { TrimOut };
         return {};
     }
-    const auto near = [&](QPointF c) { return std::hypot(c.x() - pt.x(), c.y() - pt.y()); };
     Hit hit;
-    double best = 10;
+    double best = 8;
     for (int i = 0; i < int(m_keys.size()); ++i)
-        if (const double d = near(pointPosition(i)); d <= best) { best = d; hit = { Point, i }; }
-    if (hasSelection())     // handles may lie close to a point: the nearer one wins
-        for (const int i : easedParts())
-            for (const bool second : { false, true })
-                if (const double d = near(handlePosition(i, second)); d < best) { best = d; hit = { Handle, i, second }; }
+        if (const double d = std::abs(keyframePosition(i).x() - pt.x()); d <= best) { best = d; hit = { Point, i }; }
     if (hit.kind != Seek) return hit;
-    // The curve itself. Steep ramps are hard to hit vertically, so a few pixels to either side count too.
-    for (int i = 0; i + 1 < int(m_keys.size()); ++i) {
-        if (pt.x() < xAt(m_keys[i].time) - 4 || pt.x() > xAt(m_keys[i + 1].time) + 4) continue;
-        double low = 1e9, high = -1e9;
-        for (int dx = -4; dx <= 4; ++dx) {
-            const double y = yForSpeed(TimeMap::speedFromKeys(m_keys, m_viewStart + (pt.x() + dx - graph().left()) / graph().width() * m_viewSpan));
-            low = std::min(low, y);
-            high = std::max(high, y);
-        }
-        if (pt.y() >= low - 7 && pt.y() <= high + 7) return { Part, i };
-    }
+    for (int i = 0; i + 1 < int(m_keys.size()); ++i)
+        if (pt.x() > xAt(m_keys[i].time) && pt.x() < xAt(m_keys[i + 1].time)) return { Part, i };
     return {};
 }
 
@@ -541,41 +594,26 @@ void Timeline::mousePressEvent(QMouseEvent* e) {
     m_drag = m_hit.kind;
     m_press = pt;
     m_pressKeys = m_keys;
-    m_axis = {};
     m_lastEdit.clear();
     if (m_drag == Point) select(m_hit.index, -1);
     else if (m_drag == Part) select(-1, m_hit.index);
     else if (m_drag == Seek && pt.y() > strip().bottom()) select(-1, -1);
     if (m_drag == Seek) emit seekRequested(timeAt(pt.x()));
+    else if (m_drag == Point) emit seekRequested(m_keys[m_point].time);     // shows the frame it belongs to
     update();
 }
 
-/// Hundredths, and the round speeds are easy to hit.
-static double roundSpeed(double speed) {
-    for (const double v : { 1.0, 0.5, 0.25, 0.1 }) if (std::abs(std::log(speed / v)) < 0.05) return v;
-    return std::round(speed * 100) / 100;
-}
-
+/// A slow part takes its ramps along. A ramp moves with both its keyframes.
 void Timeline::dragPart(QPointF pt) {
-    const QPointF moved = pt - m_press;
-    if (!m_axis) {      // one direction per drag, so changing the speed never shifts the part
-        if (std::hypot(moved.x(), moved.y()) < 4) return;
-        const bool sideways = std::abs(moved.x()) > std::abs(moved.y());
-        if (!level(m_part)) m_axis = Qt::Horizontal;
-        else m_axis = sideways && dip(m_part) ? Qt::Horizontal : Qt::Vertical;
-    }
+    if (m_keys == m_pressKeys && std::abs(pt.x() - m_press.x()) < 4) return;
+    const bool whole = dip(m_part);
+    if (!whole && level(m_part)) return;
     auto keys = m_pressKeys;
-    if (m_axis == Qt::Vertical) {
-        keys[m_part].speed = keys[m_part + 1].speed = roundSpeed(speedForY(yForSpeed(m_pressKeys[m_part].speed) + moved.y()));
-    } else {
-        // A slow part takes its ramps along. A ramp moves with both its points.
-        const bool whole = dip(m_part);
-        const int first = whole ? m_part - 1 : m_part, last = whole ? m_part + 2 : m_part + 1;
-        const double low = first > 0 ? keys[first - 1].time + kMinGap : 0, high = last + 1 < int(keys.size()) ? keys[last + 1].time - kMinGap : m_info.duration;
-        double by = moved.x() / graph().width() * m_viewSpan;
-        by = std::max(std::min(by, high - keys[last].time), low - keys[first].time);
-        for (int i = first; i <= last; ++i) keys[i].time += by;
-    }
+    const int first = whole ? m_part - 1 : m_part, last = whole ? m_part + 2 : m_part + 1;
+    const double low = first > 0 ? keys[first - 1].time + kMinGap : 0, high = last + 1 < int(keys.size()) ? keys[last + 1].time - kMinGap : m_info.duration;
+    double by = (pt.x() - m_press.x()) / lane().width() * m_viewSpan;
+    by = std::max(std::min(by, high - keys[last].time), low - keys[first].time);
+    for (int i = first; i <= last; ++i) keys[i].time += by;
     if (keys == m_keys) return;
     remember("drag");
     m_keys = std::move(keys);
@@ -589,9 +627,8 @@ void Timeline::mouseMoveEvent(QMouseEvent* e) {
     switch (m_drag) {
     case None: {
         const Hit over = hitTest(pt);
-        const auto partCursor = [&] { return !level(over.index) ? Qt::SizeHorCursor : dip(over.index) ? Qt::SizeAllCursor : Qt::SizeVerCursor; };
-        setCursor(over.kind == TrimIn || over.kind == TrimOut ? Qt::SizeHorCursor : over.kind == Point || over.kind == Handle ? Qt::PointingHandCursor
-                  : over.kind == Part ? partCursor() : Qt::ArrowCursor);
+        const bool sideways = over.kind == TrimIn || over.kind == TrimOut || (over.kind == Part && (dip(over.index) || !level(over.index)));
+        setCursor(sideways ? Qt::SizeHorCursor : over.kind == Point || over.kind == Part ? Qt::PointingHandCursor : Qt::ArrowCursor);
         break;
     }
     case Seek: emit seekRequested(t); break;
@@ -606,28 +643,18 @@ void Timeline::mouseMoveEvent(QMouseEvent* e) {
         emit seekRequested(std::max(m_in, m_out - 1 / std::max(m_info.frameRate, 1.0)));
         break;
     case Point: {
-        // Points keep their order.
-        if (pt == m_press || m_point < 0) break;
+        // Keyframes keep their order.
+        if (m_point < 0 || (m_keys == m_pressKeys && std::abs(pt.x() - m_press.x()) < 3)) break;
         const double low = m_point > 0 ? m_keys[m_point - 1].time + kMinGap : 0;
         const double high = m_point + 1 < int(m_keys.size()) ? m_keys[m_point + 1].time - kMinGap : m_info.duration;
+        const double wanted = timeAt(xAt(m_pressKeys[m_point].time) + pt.x() - m_press.x());
         remember("drag");
-        m_keys[m_point].time = std::clamp(t, low, std::max(low, high));
-        m_keys[m_point].speed = roundSpeed(speedForY(pt.y()));
+        m_keys[m_point].time = std::clamp(wanted, low, std::max(low, high));
         emit keysChanged();
+        emit seekRequested(m_keys[m_point].time);
         break;
     }
     case Part: dragPart(pt); break;
-    case Handle: {
-        if (pt == m_press) break;
-        remember("drag");
-        const QPointF a = pointPosition(m_hit.index), b = pointPosition(m_hit.index + 1);
-        const double x = std::clamp((pt.x() - a.x()) / (b.x() - a.x()), 0.0, 1.0), y = std::clamp((pt.y() - a.y()) / (b.y() - a.y()), 0.0, 1.0);
-        Ease& ease = m_keys[m_hit.index].ease;
-        (m_hit.second ? ease.x2 : ease.x1) = x;
-        (m_hit.second ? ease.y2 : ease.y1) = y;
-        emit keysChanged();
-        break;
-    }
     case Pan: setView(m_panStart - (pt.x() - m_panX) / strip().width() * m_viewSpan, m_viewSpan); break;
     }
     update();
@@ -640,22 +667,10 @@ void Timeline::mouseReleaseEvent(QMouseEvent*) {
 }
 
 void Timeline::mouseDoubleClickEvent(QMouseEvent* e) {
-    const QPointF pt = e->position();
-    if (!m_ramp || m_info.path.isEmpty() || e->button() != Qt::LeftButton || !graph().contains(pt)) return;
-    const Hit hit = hitTest(pt);
-    if (hit.kind == Point || hit.kind == Handle) return;
-    // On the curve the shape stays as it is until the point is dragged.
-    const double time = timeAt(pt.x()), speed = hit.kind == Part ? std::round(TimeMap::speedFromKeys(m_keys, time) * 100) / 100 : roundSpeed(speedForY(pt.y()));
-    const auto at = std::upper_bound(m_keys.begin(), m_keys.end(), time, [](double t, const SpeedKey& k) { return t < k.time; });
-    if ((at != m_keys.end() && at->time - time < kMinGap) || (at != m_keys.begin() && time - (at - 1)->time < kMinGap)) return;
-    remember();
-    const int index = int(at - m_keys.begin());
-    m_keys.insert(at, { time, speed, index > 0 ? m_keys[index - 1].ease : kEaseSmooth });
-    select(index, -1);
-    m_drag = Point;
-    m_press = pt;
-    emit keysChanged();
-    update();
+    if (!m_ramp || m_info.path.isEmpty() || e->button() != Qt::LeftButton || hitTest(e->position()).kind == Point || !lane().contains(e->position())) return;
+    m_drag = None;
+    emit seekRequested(timeAt(e->position().x()));
+    if (!keyframeAtPlayhead()) toggleKeyframe();
 }
 
 void Timeline::contextMenuEvent(QContextMenuEvent* e) {
@@ -666,7 +681,7 @@ void Timeline::contextMenuEvent(QContextMenuEvent* e) {
     else return;
     if (hit.kind == Part && !dip(hit.index)) return;
     QMenu menu(this);
-    QAction* remove = menu.addAction(hit.kind == Point ? tr("Remove point") : tr("Remove slow part"));
+    QAction* remove = menu.addAction(hit.kind == Point ? tr("Remove keyframe") : tr("Remove slow part"));
     remove->setEnabled(hit.kind == Part || m_keys.size() > 1);
     if (menu.exec(e->globalPos()) == remove) removeSelected();
 }

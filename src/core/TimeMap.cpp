@@ -1,6 +1,7 @@
 #include "TimeMap.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace fm {
@@ -19,15 +20,43 @@ void TimeMap::append(double s0, double s1, double v0, double v1) {
 
 static double bezier(double a, double b, double u) { return ((1 - u) * 3 * a + u * 3 * b) * u * (1 - u) + u * u * u; }
 
-double Ease::at(double x) const {
-    if (x <= 0) return 0;
-    if (x >= 1) return 1;
+static double parameterAt(const Ease& e, double x) {
     double lo = 0, hi = 1;      // x grows with u, so halving always converges
     for (int i = 0; i < 40; ++i) {
         const double u = (lo + hi) / 2;
-        (bezier(x1, x2, u) < x ? lo : hi) = u;
+        (bezier(e.x1, e.x2, u) < x ? lo : hi) = u;
     }
-    return bezier(y1, y2, (lo + hi) / 2);
+    return (lo + hi) / 2;
+}
+
+double Ease::at(double x) const {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    return bezier(y1, y2, parameterAt(*this, x));
+}
+
+std::pair<Ease, Ease> Ease::split(double x) const {
+    const double u = parameterAt(*this, std::clamp(x, 0.0, 1.0));
+    // De Casteljau's construction, with both halves scaled back to 0..1.
+    const auto halves = [u](double p1, double p2) {
+        const double b = p1 + (p2 - p1) * u, a1 = p1 * u, a2 = a1 + (b - a1) * u;
+        const double c2 = p2 + (1 - p2) * u, c1 = b + (c2 - b) * u, mid = a2 + (c1 - a2) * u;
+        const auto left = [mid](double v) { return mid > 1e-9 ? v / mid : 0.5; };
+        const auto right = [mid](double v) { return mid < 1 - 1e-9 ? (v - mid) / (1 - mid) : 0.5; };
+        return std::array{ left(a1), left(a2), right(c1), right(c2) };
+    };
+    const auto h = halves(x1, x2), v = halves(y1, y2);
+    return { { h[0], v[0], h[1], v[1] }, { h[2], v[2], h[3], v[3] } };
+}
+
+Ease Ease::join(const Ease& a, const Ease& b, double x, double y) {
+    if (x <= 0 || x >= 1 || y <= 0 || y >= 1) return a;     // the middle point is no part of a single ramp
+    // The meeting point divides the line between its two handles like the parameter it was cut at.
+    const double before = std::hypot(x * (1 - a.x2), y * (1 - a.y2)), after = std::hypot((1 - x) * b.x1, (1 - y) * b.y1);
+    if (before + after < 1e-9) return a;
+    const double u = std::clamp(before / (before + after), 0.02, 0.98);
+    const auto in = [](double v) { return std::clamp(v, 0.0, 1.0); };
+    return { in(a.x1 * x / u), in(a.y1 * y / u), in(1 - (1 - x) * (1 - b.x2) / (1 - u)), in(1 - (1 - y) * (1 - b.y2) / (1 - u)) };
 }
 
 TimeMap TimeMap::constant(double in, double out, double speed) { return curve(in, out, { { in, speed } }); }

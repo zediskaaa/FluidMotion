@@ -92,8 +92,12 @@ void apply(QApplication& app) {
         QToolButton#flat, QPushButton#flat { background: transparent; border: 1px solid transparent; padding: 5px; }
         QToolButton#flat:hover, QPushButton#flat:hover { background: #2a2a33; }
         QToolButton#flat:focus, QPushButton#flat:focus { border-color: #9d7bf5; }
-        QToolButton#tile { padding: 6px 2px 5px 2px; color: #9a98a8; }
-        QToolButton#tile:hover { color: #e9e8ef; }
+        QPushButton::menu-indicator { image: url(%1); width: 10px; height: 10px; subcontrol-origin: padding; subcontrol-position: right center; right: 10px; }
+        QMenu { background: #24242c; border: 1px solid #3a3a46; padding: 4px; }
+        QMenu::item { padding: 6px 18px 6px 10px; border-radius: 4px; }
+        QMenu::item:selected { background: #3a3157; }
+        QMenu::item:disabled { color: #62606e; }
+        QMenu::icon { padding-left: 8px; }
         QPushButton[segment="true"]:disabled { color: #55545f; }
         QPushButton#disclosure { background: transparent; border: none; text-align: left; padding: 4px 0; color: #9a98a8; }
         QPushButton#disclosure:hover, QPushButton#disclosure:focus { color: #e9e8ef; }

@@ -160,6 +160,23 @@ static void testTimeMap() {
         CHECK(std::abs((whole.outputAt(3.5) - whole.outputAt(1.5)) - part.duration()) < 0.002, "trimming inside a ramp: %.4f s of %.4f s", part.duration(), whole.outputAt(3.5) - whole.outputAt(1.5));
         CHECK(std::abs(whole.slowest() - 0.25) < 1e-9, "slowest point of the curve");
     }
+    for (const auto& [name, ease] : eases) {
+        double off = 0;
+        for (const double cut : { 0.1, 0.37, 0.5, 0.9 }) {
+            const auto [a, b] = ease.split(cut);
+            const double mid = ease.at(cut);
+            for (int i = 0; i <= 200; ++i) {
+                const double x = i / 200.0, joined = x < cut ? a.at(x / cut) * mid : mid + b.at((x - cut) / (1 - cut)) * (1 - mid);
+                // As above, a vertical curve is compared a hair apart in time.
+                off = std::max({ off, ease.at(x - 0.001) - joined, joined - ease.at(x + 0.001) });
+            }
+        }
+        const auto [a, b] = ease.split(0.4);
+        const Ease joined = Ease::join(a, b, 0.4, ease.at(0.4));
+        const double changed = std::max({ std::abs(joined.x1 - ease.x1), std::abs(joined.y1 - ease.y1), std::abs(joined.x2 - ease.x2), std::abs(joined.y2 - ease.y2) });
+        CHECK(changed < 1e-6, "split and join %s: handles off by %.1e", name, changed);
+        CHECK(off < 1e-3, "split %s: the halves differ from the whole by %.1e", name, off);
+    }
     for (int i = 0; i < kSpeedPresets; ++i) {
         const auto keys = presetKeys(SpeedPreset(i), 2, 10);
         bool ordered = keys.front().time == 2 && keys.back().time == 10, normal = false;
