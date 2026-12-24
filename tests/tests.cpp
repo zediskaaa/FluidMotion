@@ -1,4 +1,5 @@
 // Engine tests against synthetic footage whose ground truth is known exactly.
+#include "AutoSettings.h"
 #include "ExportJob.h"
 #include "MediaProbe.h"
 
@@ -146,6 +147,33 @@ static void testTimeMap() {
         CHECK(std::abs(integral - m.duration()) < (smooth ? 0.02 : 1e-5), "ramp smooth=%d: duration %.5f, numeric integral %.5f", smooth, m.duration(), integral);
         CHECK(worst < 1e-6 && monotonic, "ramp smooth=%d: inverse error %.2e, monotonic", smooth, worst);
     }
+}
+
+static void testAutoSettings() {
+    const auto pick = [](int w, int h, double rate, int bits, const TimeMap& map) {
+        MediaInfo info;
+        info.width = w; info.height = h; info.frameRate = rate; info.bitDepth = bits;
+        ExportSettings job;
+        job.map = map;
+        job.audio = AudioMode::Mute;
+        job.width = 100;
+        job.interpolation.mode = InterpolationMode::Repeat;
+        job.interpolation.gpuFlow = true;
+        applyAutoSettings(info, job);
+        return job;
+    };
+    const auto slow = TimeMap::constant(0, 4, 0.25), normal = TimeMap::constant(0, 4, 1);
+    const auto small = pick(1382, 576, 30, 8, slow), hd = pick(1920, 1080, 29.97, 8, slow), tall = pick(720, 1280, 30, 8, slow), uhd = pick(3840, 2160, 24, 10, slow);
+    CHECK(small.fps.num == 60 && small.fps.den == 1 && small.interpolation.mode == InterpolationMode::OpticalFlow && !small.interpolation.gpuFlow && small.width == 0, "slow motion: optical flow, 60 fps, source size");
+    CHECK(small.interpolation.quality == Quality::High && tall.interpolation.quality == Quality::High && hd.interpolation.quality == Quality::Balanced && uhd.interpolation.quality == Quality::Balanced, "finest analysis up to 720p, balanced above");
+    CHECK(small.encoder.codec == VideoCodec::H264 && uhd.encoder.codec == VideoCodec::Hevc, "10-bit video becomes HEVC, other video H.264");
+    CHECK(small.audio == AudioMode::Mute, "the choice of sound is left alone");
+    const auto same = pick(1920, 1080, 29.97, 8, normal), pal = pick(1920, 1080, 25, 8, normal);
+    CHECK(same.fps.num == 30000 && same.fps.den == 1001 && pal.fps.num == 25 && pal.fps.den == 1, "nothing slowed down: the frame rate of the source");
+    MediaInfo info;
+    info.frameRate = 30;
+    const auto ramp = TimeMap::ramp(0, 4, { { 1, 1 }, { 2, 0.05 }, { 3, 1 } }, true);
+    CHECK(std::abs(sourceFramesPerSecond(info, slow) - 7.5) < 1e-9 && std::abs(sourceFramesPerSecond(info, ramp) - 1.5) < 0.1, "real frames per second at 0.25x: %.1f, at the slowest point of a ramp: %.1f", sourceFramesPerSecond(info, slow), sourceFramesPerSecond(info, ramp));
 }
 
 static void testInterpolation() {
@@ -533,7 +561,7 @@ int main(int argc, char** argv) {
     cv::setNumThreads(1);
     av_log_set_level(AV_LOG_ERROR);
     const std::map<std::string, std::function<void()>> tests{
-        { "timemap", testTimeMap }, { "interpolation", testInterpolation }, { "artifacts", testArtifacts },
+        { "timemap", testTimeMap }, { "autosettings", testAutoSettings }, { "interpolation", testInterpolation }, { "artifacts", testArtifacts },
         { "scenecuts", testSceneCuts }, { "evenmotion", testEvenMotion }, { "reader", testReader }, { "export", testExport }, { "formats", testFormats } };
     for (const auto& [name, run] : tests) {
         if (argc > 1 && name != argv[1]) continue;

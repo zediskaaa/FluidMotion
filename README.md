@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.1.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.1.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.2.0-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.2.0-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
@@ -13,11 +13,13 @@ Neither the installer nor the program is code-signed, so Windows SmartScreen may
 ## Use
 
 1. Drop a video on the window, or press Ctrl+O.
-2. Set the speed, from 0.05× to 1.00×. The preview renders with the same engine as the export.
+2. Set the speed with the 0.5×, 0.25× and 0.1× buttons or the slider, from 0.05× to 1.00×. The preview renders with the same engine as the export.
 3. Drag the purple handles on the timeline to trim.
-4. Choose the frame rate, resolution and format, then press **Export**.
+4. Press **Export**.
 
-Drop several files at once, or press **Batch**, to queue them all with the current settings.
+**Auto and Customize.** *Auto* picks the rest for each video with fixed rules: optical flow, 60 fps (the source rate if nothing is slowed down), source size, and H.264, or HEVC for 10-bit video. *Customize* shows every setting. *Reset* returns to Auto at 0.25× and keeps trim, audio and output folder. A note appears when a speed leaves fewer than two real frames per second.
+
+Drop several files at once, or press **Batch**, to queue them all with the current settings. In Auto each video gets its own.
 
 **Speed ramps.** Tick *Speed ramp*, then drag the points on the timeline. Double-click adds a point; Delete or the right-click menu removes one.
 

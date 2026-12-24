@@ -14,7 +14,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "${_vcpkg}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "vcpkg toolchain")
 endif()
 
-project(FluidMotion VERSION 1.1.0 LANGUAGES C CXX RC)
+project(FluidMotion VERSION 1.2.0 LANGUAGES C CXX RC)
 
 if(NOT MSVC)
     message(FATAL_ERROR "FluidMotion is built with MSVC. Run scripts\\setup.ps1, then scripts\\build.ps1.")
@@ -39,7 +39,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 add_library(engine STATIC
-    src/core/AudioSource.cpp src/core/AudioStretcher.cpp src/core/BlockMatcher.cpp src/core/Encoder.cpp
+    src/core/AudioSource.cpp src/core/AudioStretcher.cpp src/core/AutoSettings.cpp src/core/BlockMatcher.cpp src/core/Encoder.cpp
     src/core/ExportJob.cpp src/core/FrameFeed.cpp src/core/Interpolator.cpp src/core/MediaProbe.cpp src/core/RenderPipeline.cpp
     src/core/ThreadPool.cpp src/core/TimeMap.cpp src/core/Types.cpp src/core/VideoReader.cpp)
 target_include_directories(engine PUBLIC src/core)
@@ -61,7 +61,7 @@ if(FLUIDMOTION_TESTS)
     add_executable(engine_tests tests/tests.cpp)
     target_link_libraries(engine_tests PRIVATE engine)
     enable_testing()
-    foreach(name timemap interpolation artifacts scenecuts evenmotion reader export formats)
+    foreach(name timemap autosettings interpolation artifacts scenecuts evenmotion reader export formats)
         add_test(NAME ${name} COMMAND engine_tests ${name})
     endforeach()
 endif()

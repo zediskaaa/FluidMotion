@@ -76,6 +76,7 @@ void apply(QApplication& app) {
         #brand { font-size: 15px; font-weight: 600; }
         #section { font-size: 13px; font-weight: 600; color: #e9e8ef; }
         #muted { color: #9a98a8; }
+        #notice { color: #e3b673; }
         #speedValue { font-size: 30px; font-weight: 600; }
         #exportBar { border-top: 1px solid #2e2e38; }
         QPushButton, QToolButton { background: #24242c; border: 1px solid #33333e; border-radius: 6px; padding: 6px 12px; }

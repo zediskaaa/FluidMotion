@@ -39,6 +39,11 @@ public:
     /// Blocks until the next frame is ready. False at the end or after cancel(). Throws fm::Error.
     bool next(RenderedFrame& out);
     void cancel();
+    /// Less work per second for a preview that cannot keep up. 1: every other frame, unless there
+    /// are few to begin with, 2: also Fast quality. Applies to frames not yet started. Not for exports.
+    void setEconomy(int level) { m_economy = level; }
+    int stride() const { return m_economy > 0 && av_q2d(m_request.fps) > 40 ? 2 : 1; }
+    size_t window() const { return m_window; }
 
     int64_t frameCount() const { return m_frameCount; }
     static int64_t frameCount(const TimeMap& map, AVRational fps);
@@ -75,6 +80,7 @@ private:
     bool m_done = false;
     std::atomic<bool> m_cancelled = false, m_usingHardware = false;
     std::atomic<int64_t> m_sceneCuts = 0;
+    std::atomic<int> m_economy = 0;
 
     std::unique_ptr<ThreadPool> m_workers;
     std::thread m_scheduler;

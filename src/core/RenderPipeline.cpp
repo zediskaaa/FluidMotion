@@ -71,9 +71,10 @@ void RenderPipeline::schedule() {
     pair->b = m_feed->next();
     m_usingHardware = m_reader->usingHardware();
     bool analysing = false;
-    const auto settings = m_request.interpolation;
+    auto settings = m_request.interpolation;
 
-    for (int64_t n = first; n < m_frameCount; ++n) {
+    for (int64_t n = first; n < m_frameCount; n += stride()) {
+        if (m_economy > 1) settings.quality = Quality::Fast;
         const double outTime = double(n) * step;
         const double source = m_request.map.sourceAt(outTime);
         while (pair->b && pair->b->pts <= source + 1e-6) {

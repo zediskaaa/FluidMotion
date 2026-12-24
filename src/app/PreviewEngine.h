@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSize>
 
+#include <chrono>
 #include <condition_variable>
 #include <optional>
 
@@ -58,9 +59,10 @@ private:
     };
     void stillLoop();
     void playLoop(StillRequest request, bool withAudio);
-    /// Plays until the end or a stop. Returns the source time to continue from at a lower rate when
-    /// this computer cannot keep up.
-    std::optional<double> playPass(const StillRequest& r, bool withAudio, bool mayRetry, bool& ended);
+    bool gpuDecoding() const;
+    /// What a busy computer managed last time, so that the next playback starts right.
+    int m_economy = 0;
+    std::chrono::steady_clock::time_point m_economySet;
     void deliver(PreviewFrame frame);
     static QSize previewSize(const fm::MediaInfo& info);
 

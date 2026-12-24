@@ -100,11 +100,17 @@ void PreviewEngine::deliver(PreviewFrame frame) {
     }, Qt::QueuedConnection);
 }
 
+/// Starting the GPU decoder takes longer than decoding a few smaller frames on the CPU.
+bool PreviewEngine::gpuDecoding() const {
+    return m_settings.hardwareDecoding && qint64(m_info.width) * m_info.height > 1920 * 1088;
+}
+
 void PreviewEngine::showFrame(double sourceTime) {
     if (m_info.path.isEmpty()) return;
     {
         std::lock_guard lock(m_stillMutex);
         m_stillRequest = StillRequest{ m_info.path, previewSize(m_info), sourceTime, m_settings };
+        m_stillRequest->settings.hardwareDecoding = gpuDecoding();
     }
     m_stillWake.notify_one();
 }
@@ -206,6 +212,7 @@ void PreviewEngine::play(double fromSourceTime) {
     const auto& map = m_settings.map;
     if (fromSourceTime < map.inPoint() || fromSourceTime >= map.outPoint() - 1e-3) fromSourceTime = map.inPoint();
     StillRequest r{ m_info.path, previewSize(m_info), fromSourceTime, m_settings };
+    r.settings.hardwareDecoding = gpuDecoding();
     // Displays rarely exceed 60 Hz: skip whole frames instead of rendering what cannot be seen.
     while (av_q2d(r.settings.fps) > 75) r.settings.fps.den *= 2;
     // Keep dense footage at near-original speed in real time.
@@ -232,28 +239,9 @@ void PreviewEngine::pause() {
 }
 
 void PreviewEngine::playLoop(StillRequest r, bool withAudio) {
+    using Clock = std::chrono::steady_clock;
     const int generation = m_playGeneration;
     bool ended = false;
-    // Fewer frames at an even pace look better than all of them with stops.
-    while (!m_stopPlayback && !ended) {
-        const bool mayRetry = av_q2d(r.settings.fps) > 40 || r.settings.interpolation.quality != Quality::Fast;
-        const auto resume = playPass(r, withAudio, mayRetry, ended);
-        if (!resume) break;
-        if (av_q2d(r.settings.fps) > 40) r.settings.fps.den *= 2;
-        else r.settings.interpolation.quality = Quality::Fast;
-        r.sourceTime = *resume;
-    }
-    if (ended)
-        QMetaObject::invokeMethod(this, [this, generation] {
-            if (generation != m_playGeneration) return;
-            pause();
-            emit reachedEnd();
-        }, Qt::QueuedConnection);
-}
-
-std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAudio, bool mayRetry, bool& ended) {
-    using Clock = std::chrono::steady_clock;
-    std::optional<double> resume;
     try {
         const double startTime = r.settings.map.outputAt(r.sourceTime);
         RenderRequest request;
@@ -270,11 +258,13 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
         std::mutex mutex;
         std::condition_variable changed;
         std::deque<Ready> ready;
-        bool finished = false, leaving = false;
+        bool finished = false;
         std::exception_ptr error;
-        int produced = 0;               // guarded by mutex, like ready
-        Clock::time_point firstProduced;
-        constexpr size_t kBuffered = 12, kResume = 6;
+        constexpr size_t kBuffered = 24, kResume = 6;
+        // Fewer frames at an even pace look better than all of them with stops, so lower the rate
+        // before the buffer runs dry.
+        if (Clock::now() - m_economySet > std::chrono::minutes(1)) m_economy = 0;
+        pipeline.setEconomy(m_economy);
 
         std::thread producer([&] {
             try {
@@ -282,6 +272,9 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
                 FramePtr lastOriginal;
                 QImage lastImage;
                 RenderedFrame f;
+                const auto roomy = [&] { return m_stopPlayback || ready.size() < kBuffered; };
+                int measured = 0, unaffected = 0;   // frames that were under way before the last change
+                Clock::time_point since;
                 while (!m_stopPlayback && pipeline.next(f)) {
                     if (f.original != lastOriginal) {
                         lastOriginal = f.original;
@@ -289,9 +282,18 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
                     }
                     Ready item{ { f.frame == f.original ? lastImage : processed.convert(*f.frame), lastImage, f.sourceTime }, f.outputTime };
                     std::unique_lock lock(mutex);
-                    changed.wait(lock, [&] { return m_stopPlayback || leaving || ready.size() < kBuffered; });
-                    if (leaving) break;
-                    if (!produced++) firstProduced = Clock::now();
+                    if (unaffected > 0) --unaffected;
+                    else if (!roomy() || measured++ == 0) { measured = 1; since = Clock::now(); }   // a full buffer: fast enough
+                    else if (measured > 10 && m_economy < 2 && ready.size() < kBuffered / 2) {
+                        const double needed = av_q2d(r.settings.fps) / pipeline.stride();
+                        if ((measured - 1) / std::chrono::duration<double>(Clock::now() - since).count() < needed) {
+                            pipeline.setEconomy(++m_economy);
+                            m_economySet = Clock::now();
+                            unaffected = int(pipeline.window());
+                            measured = 0;
+                        }
+                    }
+                    changed.wait(lock, roomy);
                     ready.push_back(std::move(item));
                     changed.notify_all();
                 }
@@ -326,8 +328,6 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
         bool running = false;
         double elapsed = 0;
         auto resumed = Clock::now();
-        int stops = 0;
-        double shown = r.sourceTime;
         const auto clock = [&] {
             if (haveAudio) return startTime + audio.playedSeconds();
             return startTime + elapsed + (running ? std::chrono::duration<double>(Clock::now() - resumed).count() : 0);
@@ -344,11 +344,6 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
             std::unique_lock lock(mutex);
             const size_t needed = running ? 1 : kResume;
             if (ready.size() < needed && !finished) {
-                if (running && mayRetry) {
-                    // One slow moment is no reason to change anything, a rate that is too low is.
-                    const double busy = std::chrono::duration<double>(Clock::now() - firstProduced).count();
-                    if (++stops >= 3 || produced - 1 < 0.95 * busy * av_q2d(r.settings.fps)) { resume = shown; break; }
-                }
                 setRunning(false);
                 changed.wait_for(lock, std::chrono::milliseconds(20));
                 continue;
@@ -367,14 +362,12 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
             ready.pop_front();
             changed.notify_all();
             lock.unlock();
-            shown = frame.sourceTime;
             deliver(std::move(frame));
         }
         {
             // The producer may be waiting for room or for the pipeline.
             std::lock_guard lock(mutex);
-            leaving = true;
-            if (!ended && !resume) m_stopPlayback = true;
+            if (!ended) m_stopPlayback = true;
             changed.notify_all();
         }
         pipeline.cancel();
@@ -384,7 +377,11 @@ std::optional<double> PreviewEngine::playPass(const StillRequest& r, bool withAu
     } catch (const std::exception& e) {
         emit failed(QString::fromUtf8(e.what()));
         ended = true;
-        resume.reset();
     }
-    return resume;
+    if (ended)
+        QMetaObject::invokeMethod(this, [this, generation] {
+            if (generation != m_playGeneration) return;
+            pause();
+            emit reachedEnd();
+        }, Qt::QueuedConnection);
 }

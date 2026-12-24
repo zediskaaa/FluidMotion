@@ -51,8 +51,13 @@ private:
     AVRational outputFps() const;
     double speed() const;
     void setSpeed(double value);
-    bool makeJob(const fm::MediaInfo& info, const fm::TimeMap& map, fm::ExportSettings& out);
-    QString uniqueOutput(const fm::MediaInfo& info, const fm::TimeMap& map) const;
+    bool automatic() const;
+    /// Everything the controls, or the Auto rules, say about rendering this clip.
+    fm::ExportSettings settingsFor(const fm::MediaInfo& info, const fm::TimeMap& map) const;
+    fm::ExportSettings makeJob(const fm::MediaInfo& info, const fm::TimeMap& map) const;
+    QString uniqueOutput(const fm::ExportSettings& job) const;
+    void resetSettings();
+    bool isReset() const;
     void enqueueCurrent(bool showQueue);
 
     void seekTo(double seconds);
@@ -78,7 +83,7 @@ private:
     int m_openGeneration = 0;
 
     QLabel *m_fileLabel, *m_timeLabel, *m_speedLabel, *m_summary, *m_encoderNote;
-    QButtonGroup *m_viewModes, *m_quality, *m_tabs;
+    QButtonGroup *m_viewModes, *m_quality, *m_tabs, *m_presets, *m_control;
     QToolButton *m_playButton, *m_backButton, *m_forwardButton, *m_muteButton;
     QStackedWidget* m_pages;
     QPushButton* m_queueTab;
@@ -87,6 +92,9 @@ private:
     QComboBox *m_mode, *m_fps, *m_resolution, *m_format, *m_audio, *m_encoder, *m_encodeSpeed;
     QLineEdit* m_folder;
     QPushButton *m_export, *m_addToQueue;
+    QLabel *m_autoNote, *m_fewFrames;
+    QPushButton* m_reset;
     QLabel *m_artifactsValue, *m_qualityValue, *m_rampHint;
+    QWidget *m_custom, *m_customAdvanced, *m_presetRow;
     QWidget *m_advanced, *m_interpolationOptions, *m_transport;
 };

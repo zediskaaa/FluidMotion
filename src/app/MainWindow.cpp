@@ -29,6 +29,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "AutoSettings.h"
+
 #include <dwmapi.h>
 
 #include <cmath>
@@ -109,6 +111,9 @@ double speedFromSlider(int v) {
 int sliderFromSpeed(double s) {
     return int(std::lround(1000 * std::log(s / TimeMap::kMinSpeed) / std::log(TimeMap::kMaxSpeed / TimeMap::kMinSpeed)));
 }
+
+constexpr double kPresets[] = { 0.5, 0.25, 0.1 };
+constexpr double kDefaultSpeed = 0.25;
 
 struct Format { const char* label; VideoCodec codec; const char* extension; };
 const Format kFormats[] = {
@@ -271,9 +276,12 @@ QWidget* MainWindow::buildSettingsPage() {
     m_ramp->setToolTip(tr("Vary the speed along the timeline"));
     speedRow->addWidget(m_ramp, 0, Qt::AlignBottom);
     v->addLayout(speedRow);
-    m_speed = slider(0, 1000, sliderFromSpeed(0.25), tr("Playback speed"));
+    m_speed = slider(0, 1000, sliderFromSpeed(kDefaultSpeed), tr("Playback speed"));
     m_speed->setSingleStep(10);
     v->addWidget(m_speed);
+    m_presets = new QButtonGroup(this);
+    m_presetRow = segments(m_presets, { QString("0.5") + QChar(0x00D7), QString("0.25") + QChar(0x00D7), QString("0.1") + QChar(0x00D7) }, 1);
+    v->addWidget(m_presetRow);
     m_rampHint = mutedLabel(tr("Double-click the timeline to add a point, drag to shape the curve, Delete removes it."));
     m_rampHint->setWordWrap(true);
     v->addWidget(m_rampHint);
@@ -282,7 +290,32 @@ QWidget* MainWindow::buildSettingsPage() {
     v->addWidget(m_smooth);
     m_summary = mutedLabel();
     v->addWidget(m_summary);
-    v->addSpacing(12);
+    m_fewFrames = new QLabel;
+    m_fewFrames->setObjectName("notice");
+    m_fewFrames->setWordWrap(true);
+    v->addWidget(m_fewFrames);
+    v->addSpacing(8);
+
+    // Who decides about the rest
+    auto* controlRow = new QHBoxLayout;
+    m_control = new QButtonGroup(this);
+    controlRow->addWidget(segments(m_control, { tr("Auto"), tr("Customize") }, 0));
+    controlRow->addStretch();
+    m_reset = new QPushButton(tr("Reset"));
+    m_reset->setObjectName("flat");
+    m_reset->setFocusPolicy(Qt::TabFocus);
+    m_reset->setToolTip(tr("Back to Auto at %1. Keeps trim, audio and output folder.").arg(formatSpeed(kDefaultSpeed)));
+    controlRow->addWidget(m_reset);
+    v->addLayout(controlRow);
+    m_autoNote = mutedLabel();
+    m_autoNote->setWordWrap(true);
+    v->addWidget(m_autoNote);
+
+    auto* outer = v;
+    m_custom = new QWidget;
+    v = new QVBoxLayout(m_custom);
+    v->setContentsMargins(0, 8, 0, 0);
+    v->setSpacing(8);
 
     // Interpolation
     v->addWidget(sectionLabel(tr("Interpolation")));
@@ -342,9 +375,6 @@ QWidget* MainWindow::buildSettingsPage() {
     m_format = new QComboBox;
     for (const auto& f : kFormats) m_format->addItem(f.label);
     addRow(grid, tr("Format"), m_format);
-    m_audio = new QComboBox;
-    m_audio->addItems({ tr("Keep pitch"), tr("Lower pitch"), tr("No audio") });
-    addRow(grid, tr("Audio"), m_audio);
     v->addLayout(grid);
     auto* qualityRow = new QHBoxLayout;
     qualityRow->addWidget(new QLabel(tr("Quality")));
@@ -354,9 +384,25 @@ QWidget* MainWindow::buildSettingsPage() {
     v->addLayout(qualityRow);
     m_encodeQuality = slider(20, 100, 80, tr("Encoding quality"));
     v->addWidget(m_encodeQuality);
+    v = outer;
+    v->addWidget(m_custom);
+
+    // Only the user knows whether sound is wanted, so this stays visible in Auto.
+    auto* audioGrid = new QGridLayout;
+    audioGrid->setHorizontalSpacing(12);
+    audioGrid->setColumnStretch(1, 1);
+    audioGrid->setColumnMinimumWidth(0, fontMetrics().horizontalAdvance(tr("Resolution")) + 2);
+    m_audio = new QComboBox;
+    m_audio->addItems({ tr("Keep pitch"), tr("Lower pitch"), tr("No audio") });
+    addRow(audioGrid, tr("Audio"), m_audio);
+    v->addLayout(audioGrid);
     v->addSpacing(4);
 
     // Advanced
+    m_customAdvanced = new QWidget;
+    v = new QVBoxLayout(m_customAdvanced);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(8);
     auto* disclosure = new QPushButton(theme::icon(theme::ChevronRight, theme::kMuted, 10), tr("Advanced"));
     disclosure->setObjectName("disclosure");
     disclosure->setCheckable(true);
@@ -384,6 +430,7 @@ QWidget* MainWindow::buildSettingsPage() {
     a->addLayout(advancedGrid);
     m_gpuDecode = new QCheckBox(tr("Decode on the GPU"));
     m_gpuDecode->setChecked(true);
+    m_gpuDecode->setToolTip(tr("For exports, and for previews of videos above 1080p"));
     a->addWidget(m_gpuDecode);
     m_gpuFlow = new QCheckBox(tr("Optical flow on the GPU"));
     m_gpuFlow->setToolTip(tr("Uses OpenCL. Worth trying with a dedicated graphics card."));
@@ -393,6 +440,8 @@ QWidget* MainWindow::buildSettingsPage() {
     a->addWidget(m_encoderNote);
     m_advanced->hide();
     v->addWidget(m_advanced);
+    v = outer;
+    v->addWidget(m_customAdvanced);
     v->addStretch();
     connect(disclosure, &QPushButton::toggled, this, [this, disclosure](bool on) {
         m_advanced->setVisible(on);
@@ -415,6 +464,9 @@ QWidget* MainWindow::buildSettingsPage() {
     for (auto* s : { m_speed, m_artifacts, m_encodeQuality, m_sceneSensitivity }) connect(s, &QSlider::valueChanged, this, &MainWindow::settingsEdited);
     for (auto* c : { m_smooth, m_scene, m_gpuDecode, m_gpuFlow }) connect(c, &QCheckBox::toggled, this, &MainWindow::settingsEdited);
     connect(m_quality, &QButtonGroup::idClicked, this, &MainWindow::settingsEdited);
+    connect(m_control, &QButtonGroup::idClicked, this, &MainWindow::settingsEdited);
+    connect(m_presets, &QButtonGroup::idClicked, this, [this](int i) { setSpeed(kPresets[i]); settingsEdited(); });
+    connect(m_reset, &QPushButton::clicked, this, &MainWindow::resetSettings);
     connect(m_ramp, &QCheckBox::toggled, this, [this](bool on) {
         if (on && m_timeline->keys().empty() && !m_info.path.isEmpty()) {
             const double span = m_out - m_in;
@@ -563,8 +615,7 @@ void MainWindow::queueBatch(const QStringList& paths) {
         QMetaObject::invokeMethod(qApp, [self, infos, failed] {
             if (!self) return;
             for (const auto& info : infos) {
-                ExportSettings job;
-                if (self->makeJob(info, self->mapFor(info, true), job)) self->m_queue->add(job);
+                self->m_queue->add(self->makeJob(info, self->mapFor(info, true)));
             }
             if (!failed.isEmpty()) self->showError(tr("Some files were skipped"), failed.join('\n'));
         });
@@ -624,11 +675,52 @@ TimeMap MainWindow::mapFor(const MediaInfo& info, bool wholeFile) const {
 
 TimeMap MainWindow::currentMap() const { return mapFor(m_info, false); }
 
+bool MainWindow::automatic() const { return m_control->checkedId() == 0; }
+
+void MainWindow::resetSettings() {
+    m_restoring = true;     // one update at the end instead of one per control
+    m_control->button(0)->setChecked(true);
+    setSpeed(kDefaultSpeed);
+    m_ramp->setChecked(false);
+    m_smooth->setChecked(true);
+    m_mode->setCurrentIndex(0);
+    m_quality->button(1)->setChecked(true);
+    m_artifacts->setValue(60);
+    m_scene->setChecked(true);
+    m_sceneSensitivity->setValue(50);
+    m_fps->setCurrentText("60");
+    m_resolution->setCurrentIndex(0);
+    m_format->setCurrentIndex(0);
+    m_encodeQuality->setValue(80);
+    m_encoder->setCurrentIndex(0);
+    m_encodeSpeed->setCurrentIndex(1);
+    m_gpuDecode->setChecked(true);
+    m_gpuFlow->setChecked(false);
+    m_restoring = false;
+    settingsEdited();
+}
+
+bool MainWindow::isReset() const {
+    return automatic() && speed() == kDefaultSpeed && !m_ramp->isChecked() && m_smooth->isChecked() && m_mode->currentIndex() == 0 &&
+           m_quality->checkedId() == 1 && m_artifacts->value() == 60 && m_scene->isChecked() && m_sceneSensitivity->value() == 50 &&
+           m_fps->currentText() == "60" && m_resolution->currentIndex() == 0 && m_format->currentIndex() == 0 && m_encodeQuality->value() == 80 &&
+           m_encoder->currentIndex() == 0 && m_encodeSpeed->currentIndex() == 1 && m_gpuDecode->isChecked() && !m_gpuFlow->isChecked();
+}
+
 void MainWindow::settingsEdited() {
+    if (m_restoring) return;
     const bool ramp = m_ramp->isChecked(), haveFile = !m_info.path.isEmpty();
     const auto mode = InterpolationMode(m_mode->currentIndex());
     const bool motion = mode == InterpolationMode::OpticalFlow || mode == InterpolationMode::MotionCompensated;
     m_speed->setVisible(!ramp);
+    m_presetRow->setVisible(!ramp);
+    m_presets->setExclusive(false);     // no button is lit for speeds in between
+    for (int i = 0; i < int(std::size(kPresets)); ++i) m_presets->button(i)->setChecked(std::abs(speed() - kPresets[i]) < 0.001);
+    m_presets->setExclusive(true);
+    m_custom->setVisible(!automatic());
+    m_customAdvanced->setVisible(!automatic());
+    m_autoNote->setVisible(automatic());
+    m_reset->setEnabled(!isReset());
     m_speedLabel->setText(ramp ? tr("Ramp") : formatSpeed(speed()));
     m_smooth->setVisible(ramp);
     m_rampHint->setVisible(ramp);
@@ -647,11 +739,12 @@ void MainWindow::settingsEdited() {
     m_timeline->setSmooth(m_smooth->isChecked());
     if (haveFile) {
         PreviewSettings s;
-        s.map = currentMap();
-        s.fps = outputFps();
-        s.interpolation = interpolation();
-        s.audio = AudioMode(m_audio->currentIndex());
-        s.hardwareDecoding = m_gpuDecode->isChecked();
+        const ExportSettings job = settingsFor(m_info, currentMap());
+        s.map = job.map;
+        s.fps = job.fps;
+        s.interpolation = job.interpolation;
+        s.audio = job.audio;
+        s.hardwareDecoding = job.hardwareDecoding;
         m_engine->pause();
         m_engine->setSettings(s);
         m_refresh->start();
@@ -663,12 +756,23 @@ void MainWindow::settingsEdited() {
 void MainWindow::updateSummary() {
     if (m_info.path.isEmpty()) {
         m_summary->clear();
+        m_fewFrames->hide();
+        m_autoNote->setText(tr("The best settings are chosen for each video."));
         m_timeLabel->clear();
         m_fileLabel->clear();
         return;
     }
     const TimeMap map = currentMap();
-    m_summary->setText(tr("%1 becomes %2, %3 frames").arg(formatTime(m_out - m_in), formatTime(map.duration()), locale().toString(qlonglong(RenderPipeline::frameCount(map, outputFps())))));
+    const ExportSettings job = settingsFor(m_info, map);
+    const double real = sourceFramesPerSecond(m_info, map);
+    m_fewFrames->setVisible(real < kFewSourceFrames);
+    if (real < kFewSourceFrames) {
+        const double better = std::min(1.0, std::ceil(3 / m_info.frameRate * 20) / 20);
+        m_fewFrames->setText(tr("Only %1 real frames per second at this speed, so fast motion can look wrong. %2 or faster is safer.").arg(QString::number(real, 'f', 1), formatSpeed(better)));
+    }
+    m_autoNote->setText(tr("%1, %2 fps, %3").arg(job.interpolation.quality == Quality::High ? tr("Optical flow, high") : tr("Optical flow, balanced"),
+                                                 QString::number(av_q2d(job.fps), 'g', 5), job.encoder.codec == VideoCodec::Hevc ? tr("HEVC 10-bit") : tr("H.264")));
+    m_summary->setText(tr("%1 becomes %2, %3 frames").arg(formatTime(m_out - m_in), formatTime(map.duration()), locale().toString(qlonglong(RenderPipeline::frameCount(map, job.fps)))));
     m_timeLabel->setText(tr("%1 / %2").arg(formatTime(map.outputAt(m_position)), formatTime(map.duration())));
     const QString text = QString("%1   %2×%3, %4 fps, %5").arg(QFileInfo(m_info.path).fileName()).arg(m_info.width).arg(m_info.height)
         .arg(QString::number(m_info.frameRate, 'g', 5), m_info.videoCodec.toUpper());
@@ -687,11 +791,16 @@ void MainWindow::updateResolutions() {
     m_resolution->setCurrentIndex(std::max(0, m_resolution->findData(previous)));
 }
 
-bool MainWindow::makeJob(const MediaInfo& info, const TimeMap& map, ExportSettings& job) {
-    const auto& format = kFormats[std::max(0, m_format->currentIndex())];
+ExportSettings MainWindow::settingsFor(const MediaInfo& info, const TimeMap& map) const {
+    ExportSettings job;
     job.input = info.path;
-    job.output = uniqueOutput(info, map);
     job.map = map;
+    job.audio = AudioMode(m_audio->currentIndex());
+    if (automatic()) {
+        applyAutoSettings(info, job);
+        return job;
+    }
+    const auto& format = kFormats[std::max(0, m_format->currentIndex())];
     job.fps = outputFps();
     const int size = m_resolution->currentData().toInt(), shortSide = std::min(info.width, info.height);
     if (size > 0 && size < shortSide) {
@@ -703,17 +812,22 @@ bool MainWindow::makeJob(const MediaInfo& info, const TimeMap& map, ExportSettin
     job.encoder.choice = EncoderChoice(m_encoder->currentIndex());
     job.encoder.speed = EncodeSpeed(m_encodeSpeed->currentIndex());
     job.encoder.quality = m_encodeQuality->value();
-    job.audio = AudioMode(m_audio->currentIndex());
     job.hardwareDecoding = m_gpuDecode->isChecked();
-    return true;
+    return job;
 }
 
-QString MainWindow::uniqueOutput(const MediaInfo& info, const TimeMap& map) const {
-    const QFileInfo source(info.path);
+ExportSettings MainWindow::makeJob(const MediaInfo& info, const TimeMap& map) const {
+    ExportSettings job = settingsFor(info, map);
+    job.output = uniqueOutput(job);
+    return job;
+}
+
+QString MainWindow::uniqueOutput(const ExportSettings& job) const {
+    const QFileInfo source(job.input);
     const QString folder = m_folder->text().trimmed().isEmpty() ? source.absolutePath() : QDir::fromNativeSeparators(m_folder->text().trimmed());
-    const QString speedText = m_ramp->isChecked() ? QString("ramp") : QString::number(map.speedAt(map.inPoint()), 'f', 2) + "x";
-    const QString base = QString("%1_%2_%3fps").arg(source.completeBaseName(), speedText, QString::number(av_q2d(outputFps()), 'g', 5));
-    const QString extension = kFormats[std::max(0, m_format->currentIndex())].extension;
+    const QString speedText = m_ramp->isChecked() ? QString("ramp") : QString::number(job.map.speedAt(job.map.inPoint()), 'f', 2) + "x";
+    const QString base = QString("%1_%2_%3fps").arg(source.completeBaseName(), speedText, QString::number(av_q2d(job.fps), 'g', 5));
+    const QString extension = automatic() ? "mp4" : kFormats[std::max(0, m_format->currentIndex())].extension;
     QString path = QDir(folder).filePath(base + "." + extension);
     for (int n = 2; QFileInfo::exists(path) || m_queue->usesOutput(path); ++n)
         path = QDir(folder).filePath(QString("%1 (%2).%3").arg(base).arg(n).arg(extension));
@@ -721,8 +835,8 @@ QString MainWindow::uniqueOutput(const MediaInfo& info, const TimeMap& map) cons
 }
 
 void MainWindow::enqueueCurrent(bool showQueue) {
-    ExportSettings job;
-    if (!makeJob(m_info, currentMap(), job)) return;
+    if (m_info.path.isEmpty()) return;
+    const ExportSettings job = makeJob(m_info, currentMap());
     m_engine->pause();   // leave the cores to the export
     m_queue->add(job);
     if (showQueue) m_tabs->button(1)->click();
@@ -742,7 +856,7 @@ void MainWindow::seekTo(double seconds) {
 void MainWindow::stepFrames(int count) {
     if (m_info.path.isEmpty()) return;
     const TimeMap map = currentMap();
-    const double step = 1 / av_q2d(outputFps());
+    const double step = 1 / av_q2d(settingsFor(m_info, map).fps);
     // Snap to the output frame grid, so what is shown is exactly what will be exported.
     const double t = (std::round(map.outputAt(m_position) / step) + count) * step;
     seekTo(map.sourceAt(std::clamp(t, 0.0, map.duration())));
@@ -790,6 +904,7 @@ void MainWindow::probeHardware() {
 void MainWindow::saveSettings() const {
     if (m_restoring) return;
     QSettings s;
+    s.setValue("auto", automatic());
     s.setValue("speed", speed());
     s.setValue("mode", m_mode->currentIndex());
     s.setValue("quality", m_quality->checkedId());
@@ -820,7 +935,8 @@ void MainWindow::restoreSettings() {
         const int i = s.value(key, c->currentIndex()).toInt();
         if (i >= 0 && i < c->count()) c->setCurrentIndex(i);
     };
-    setSpeed(std::clamp(s.value("speed", 0.25).toDouble(), TimeMap::kMinSpeed, TimeMap::kMaxSpeed));
+    m_control->button(s.value("auto", true).toBool() ? 0 : 1)->setChecked(true);
+    setSpeed(std::clamp(s.value("speed", kDefaultSpeed).toDouble(), TimeMap::kMinSpeed, TimeMap::kMaxSpeed));
     combo(m_mode, "mode");
     if (auto* b = m_quality->button(s.value("quality", 1).toInt())) b->setChecked(true);
     m_artifacts->setValue(s.value("artifacts", 60).toInt());

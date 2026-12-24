@@ -144,6 +144,38 @@ int main(int argc, char** argv) {
     shot(w, "4-side-by-side");
     button(w, "Processed")->click();
 
+    // Auto, speed buttons and reset
+    auto* speedSlider = control<QSlider>(w, "Playback speed");
+    auto* method = control<QComboBox>(w, "Interpolation method");
+    const QString times(QChar(0x00D7));
+    check(button(w, "Auto")->isChecked() && !method->isVisible() && control<QComboBox>(w, "Audio")->isVisible(), "starts in Auto with the details hidden");
+    check(!button(w, "Reset")->isEnabled(), "nothing to reset at first");
+    for (const auto& [label, value] : { std::pair("0.5", 0.5), std::pair("0.1", 0.1), std::pair("0.25", 0.25) }) {
+        button(w, label + times)->click();
+        button(w, "Add to queue")->click();
+        const auto auto_ = queue->jobs().back();
+        queue->cancel(auto_.id);
+        check(std::abs(auto_.settings.map.speedAt(0.1) - value) < 1e-6 && button(w, label + times)->isChecked(), QString("the %1 button sets that speed").arg(label));
+        check(auto_.settings.fps.num == 60 && auto_.settings.interpolation.mode == InterpolationMode::OpticalFlow && auto_.settings.interpolation.quality == Quality::Balanced && auto_.settings.output.endsWith(".mp4"), "Auto decides about the export");
+    }
+    speedSlider->setValue(400);
+    check(!button(w, "0.5" + times)->isChecked() && !button(w, "0.25" + times)->isChecked() && !button(w, "0.1" + times)->isChecked(), "no button is lit for a speed in between");
+    const auto notice = [&] { auto* l = w.findChild<QLabel*>("notice"); return l->isVisible() ? l->text() : QString(); };
+    check(notice().isEmpty(), "no warning at a sensible speed");
+    speedSlider->setValue(0);
+    check(notice().contains("1.5 real frames"), "warns when few real frames are left: " + notice());
+    shot(w, "5a-few-frames");
+    button(w, "Customize")->click();
+    check(method->isVisible(), "Customize shows the details");
+    method->setCurrentIndex(3);
+    button(w, "Speed ramp")->click();
+    button(w, "Reset")->click();
+    check(button(w, "Auto")->isChecked() && !method->isVisible() && method->currentIndex() == 0 && button(w, "0.25" + times)->isChecked() && !button(w, "Speed ramp")->isChecked() && !button(w, "Reset")->isEnabled(), "Reset brings back Auto at 0.25x");
+    timeline->setKeys({});
+    waitFor([&] { return !queue->isBusy(); }, 15000);
+    const size_t earlier = queue->jobs().size();
+    const auto lastAuto = queue->jobs().back().id;
+
     // Playback speed and pacing
     for (const auto& [label, slider] : { std::pair("0.20x", 463), std::pair("1.00x", 1000) }) {
         control<QSlider>(w, "Playback speed")->setValue(slider);
@@ -155,13 +187,14 @@ int main(int argc, char** argv) {
         before = shown;
         button(w, "Play (Space)")->click();
         waitFor([&] { return shown > before + 5; }, 5000);
+        if (slider != 1000) settle(2500);     // on a busy computer the rate adapts first
         const double s0 = last.sourceTime;
         const int f0 = shown;
         QElapsedTimer t;
         t.start();
         settle(slider == 1000 ? 1500 : 3000);
         const double wall = t.elapsed() / 1000.0, rate = (last.sourceTime - s0) / wall, fps = (shown - f0) / wall;
-        check(std::abs(rate - speed) < speed * 0.12, QString("%1 preview plays at %2 of real time, %3 fps shown").arg(label).arg(rate, 0, 'f', 3).arg(fps, 0, 'f', 1));
+        check(std::abs(rate - speed) < speed * 0.12 && fps > 22, QString("%1 preview plays at %2 of real time, %3 fps shown").arg(label).arg(rate, 0, 'f', 3).arg(fps, 0, 'f', 1));
         engine->pause();
     }
 
@@ -187,7 +220,8 @@ int main(int argc, char** argv) {
     drag(timeline, { 10, 70 }, { 14 + (width - 28) * 0.25, 70 });
     drag(timeline, { width - 10, 70 }, { 14 + (width - 28) * 0.5, 70 });
     control<QSlider>(w, "Playback speed")->setValue(769);   // 0.50x
-    control<QComboBox>(w, "Interpolation method")->setCurrentIndex(1);
+    button(w, "Customize")->click();
+    method->setCurrentIndex(1);
     button(w, "Fast")->click();
     control<QSlider>(w, "Artifact reduction")->setValue(85);
     control<QComboBox>(w, "Frame rate")->setCurrentText("59.94");
@@ -225,12 +259,12 @@ int main(int argc, char** argv) {
     }, 60000);
     check(done && sawProgress, "both exports ran and reported measured progress");
     for (const auto& j : queue->jobs())
-        check(j.state == Job::Done && j.result.warning.isEmpty() && QFileInfo::exists(j.settings.output),
+        if (j.id > lastAuto) check(j.state == Job::Done && j.result.warning.isEmpty() && QFileInfo::exists(j.settings.output),
               QString("%1: %2 s at %3 fps, %4 px high %5%6").arg(QFileInfo(j.settings.output).fileName()).arg(j.result.duration, 0, 'f', 2).arg(j.result.frameRate, 0, 'f', 2).arg(j.result.height).arg(j.error, j.result.warning));
 
     // Batch and cancel
     w.openFiles({ clip, clip });
-    check(waitFor([&] { return queue->jobs().size() == 4; }, 10000), "opening several files queues them as a batch");
+    check(waitFor([&] { return queue->jobs().size() == earlier + 4; }, 10000), "opening several files queues them as a batch");
     for (const auto& j : queue->jobs()) if (j.state != Job::Done) queue->cancel(j.id);
     check(waitFor([&] { return !queue->isBusy(); }, 15000), "batch jobs can be cancelled");
     check(QDir(temp.path()).entryList({ "*.partial.*" }).isEmpty(), "no temporary files remain");
