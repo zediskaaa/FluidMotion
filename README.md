@@ -121,4 +121,6 @@ On a Ryzen 5 5600G with its integrated graphics, optical flow at *Balanced*, 0.2
 
 ## Licences
 
-FFmpeg is built with x264 and x265, which are under the GPL, so distributed copies of FluidMotion fall under the GPL (version 2 or later) as a whole. Qt is used under the LGPL and OpenCV under Apache 2.0. The installed `licenses` folder holds the text for every component. H.264 and HEVC may need patent licences for commercial distribution in some countries.
+FluidMotion is licensed under GPL-3.0-or-later, see [LICENSE](LICENSE).
+
+FFmpeg is built with x264 and x265, which are under the GPL. Qt is used under the LGPL and OpenCV under Apache 2.0, which is compatible with version 3 of the GPL. The installed `licenses` folder holds the text for every component. H.264 and HEVC may need patent licences for commercial distribution in some countries.
