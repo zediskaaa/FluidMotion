@@ -4,7 +4,7 @@ A Windows desktop application that turns ordinary video into smooth slow motion.
 
 ## Install
 
-Run `FluidMotion-1.5.2-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.5.2-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
+Run `FluidMotion-1.5.3-setup.exe`. It installs for the current user without administrator rights and needs no other software. `FluidMotion-1.5.3-portable.zip` contains the same files; unpack it anywhere and start `FluidMotion.exe`.
 
 Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 16 GB is recommended for 4K.
 
