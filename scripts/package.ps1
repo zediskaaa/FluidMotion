@@ -41,7 +41,7 @@ Get-ChildItem "$installed\share" -Directory | ForEach-Object {
     $c = Join-Path $_.FullName 'copyright'
     if (Test-Path $c) { Copy-Item $c "$stage\licenses\$($_.Name).txt" }
 }
-Copy-Item (Join-Path $RepoRoot 'README.md') $stage
+Copy-Item (Join-Path $RepoRoot 'README.md'), (Join-Path $RepoRoot 'LICENSE') $stage
 $size = (Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Ok ("{0} ({1:N0} MB)" -f $stage, $size)
 
