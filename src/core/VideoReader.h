@@ -1,8 +1,8 @@
 #pragma once
 #include "Av.h"
+#include "Text.h"
 #include "Types.h"
 
-#include <QString>
 #include <deque>
 
 namespace fm {
@@ -18,7 +18,7 @@ struct VideoReaderOptions {
 /// Decodes frames in presentation order as upright, square-pixel planar YUV.
 class VideoReader {
 public:
-    VideoReader(const QString& path, VideoReaderOptions options);
+    VideoReader(const Text& path, VideoReaderOptions options);
     ~VideoReader();
 
     /// The next call to next() returns the frame on screen at `seconds`.
@@ -41,7 +41,7 @@ private:
     double seconds(const AVFrame& f) const;
     static AVPixelFormat chooseFormat(AVCodecContext* ctx, const AVPixelFormat* formats);
 
-    QString m_path;
+    Text m_path;
     VideoReaderOptions m_options;
     InputPtr m_input;
     CodecPtr m_codec;

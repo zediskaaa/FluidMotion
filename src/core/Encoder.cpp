@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <mutex>
 
@@ -29,6 +30,11 @@ AVPixelFormat pickFormat(const AVCodec* codec, VideoCodec family, PixelLayout so
     if (source.bits > 8 && family == VideoCodec::Hevc)
         for (const auto f : { AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_P010LE })
             if (supports(f)) return f;
+#ifdef __ANDROID__
+    // The x265 in the app is the 10-bit one. The encoders of most phones only take interleaved chroma.
+    if (family == VideoCodec::Hevc && !std::strcmp(codec->name, "libx265")) return AV_PIX_FMT_YUV420P10LE;
+    if (std::string(codec->name).ends_with("_mediacodec")) return source.bits > 8 ? AV_PIX_FMT_NONE : AV_PIX_FMT_NV12;
+#endif
     for (const auto f : { AV_PIX_FMT_YUV420P, AV_PIX_FMT_NV12 })
         if (supports(f)) return f;
     return AV_PIX_FMT_NONE;
@@ -44,7 +50,12 @@ void applyQuality(AVCodecContext* c, const std::string& name, const EncoderSetti
     const auto set = [&](const char* key, const char* v) { av_opt_set(p, key, v, 0); };
 
     if (name == "libx264" || name == "libx265") {
+#ifdef __ANDROID__
+        const bool hevc = name == "libx265";
+        const char* presets[] = { hevc ? "ultrafast" : "superfast", hevc ? "superfast" : "veryfast", hevc ? "veryfast" : "medium" };
+#else
         const char* presets[] = { "veryfast", "medium", "slow" };
+#endif
         set("preset", presets[speed]);
         set("crf", std::to_string(name == "libx265" ? crf + 2 : crf).c_str());
         if (name == "libx265") set("x265-params", "log-level=error");
@@ -70,6 +81,11 @@ void applyQuality(AVCodecContext* c, const std::string& name, const EncoderSetti
         set("preset", presets[speed]);
         c->flags |= AV_CODEC_FLAG_QSCALE;
         c->global_quality = crf * FF_QP2LAMBDA;
+    } else if (name.ends_with("_mediacodec")) {
+        // Constant quality is rare on phones, so the rate follows from the size: 21 Mbit/s for 1080p60 at 80.
+        const double perPixel = 0.03 * std::exp(2.2 * q) * (name.starts_with("hevc") ? 0.65 : 1.0);
+        c->bit_rate = std::llround(std::clamp(double(c->width) * c->height * av_q2d(c->framerate) * perPixel, 1e6, 120e6));
+        set("bitrate_mode", "vbr");
     } else if (name.ends_with("_mf")) {
         set("rate_control", "quality");
         set("quality", std::to_string(s.quality).c_str());
@@ -87,12 +103,15 @@ CodecPtr createVideoCodec(const std::string& name, const EncoderSettings& s, con
     c->framerate = in.fps;
     c->sample_aspect_ratio = { 1, 1 };
     c->pix_fmt = pickFormat(codec, s.codec, in.layout);
+    if (c->pix_fmt == AV_PIX_FMT_NONE) { error = "no matching pixel format"; return nullptr; }
     c->color_range = in.color.range;
     c->colorspace = in.color.space;
     c->color_primaries = in.color.primaries;
     c->color_trc = in.color.transfer;
     c->gop_size = std::max(12, int(std::lround(av_q2d(in.fps) * 2)));
-    if (globalHeader) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    // MediaCodec makes that header from a dummy frame followed by an end of stream, and when that end arrives late the
+    // encoder takes no frame ever again. The MP4 writer finds the header in the first packet instead.
+    if (globalHeader && !name.ends_with("_mediacodec")) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     c->thread_count = 0;
     applyQuality(c.get(), name, s);
     const int level = av_log_get_level();
@@ -118,7 +137,7 @@ const std::vector<std::string>& hardwareEncoders(VideoCodec family) {
     EncoderInput in;
     in.width = 1280;
     in.height = 720;
-    for (const char* vendor : { "_nvenc", "_qsv", "_amf", "_mf" }) {
+    for (const char* vendor : { "_nvenc", "_qsv", "_amf", "_mf", "_mediacodec" }) {
         std::string error;
         if (createVideoCodec(base + vendor, s, in, true, error)) found.push_back(base + vendor);
     }
@@ -132,9 +151,9 @@ bool Encoder::openVideo(const std::string& name, const EncoderSettings& s, const
     return true;
 }
 
-Encoder::Encoder(const QString& path, const EncoderSettings& s, const EncoderInput& in) {
-    const QByteArray file = path.toUtf8();
-    checkAv(avformat_alloc_output_context2(&m_output, nullptr, nullptr, file.constData()), "Unsupported output format");
+Encoder::Encoder(const Text& path, const EncoderSettings& s, const EncoderInput& in) {
+    const std::string file = utf8(path);
+    checkAv(avformat_alloc_output_context2(&m_output, nullptr, nullptr, file.c_str()), "Unsupported output format");
     try {
         std::string error;
         bool opened = false;
@@ -156,7 +175,7 @@ Encoder::Encoder(const QString& path, const EncoderSettings& s, const EncoderInp
         m_videoStream->sample_aspect_ratio = { 1, 1 };
         if (in.audioChannels > 0) openAudio(s, in);
 
-        checkAv(avio_open(&m_output->pb, file.constData(), AVIO_FLAG_WRITE), "Could not create the output file");
+        checkAv(avio_open(&m_output->pb, file.c_str(), AVIO_FLAG_WRITE), "Could not create the output file");
         AVDictionary* options = nullptr;
         if (isoMedia) av_dict_set(&options, "movflags", "+faststart+write_colr", 0);
         const int r = avformat_write_header(m_output, &options);
@@ -199,7 +218,7 @@ void Encoder::encode(AVCodecContext* codec, AVStream* stream, const AVFrame* fra
     const auto drain = [&] {
         for (;;) {
             const int got = avcodec_receive_packet(codec, m_packet.get());
-            if (got == AVERROR(EAGAIN) || got == AVERROR_EOF) return;
+            if (got == AVERROR(EAGAIN) || (got == AVERROR_EOF && !frame)) return;
             checkAv(got, "Encoding failed");
             if (codec == m_video.get() && m_packet->duration <= 0) m_packet->duration = 1;
             av_packet_rescale_ts(m_packet.get(), codec->time_base, stream->time_base);

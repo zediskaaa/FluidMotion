@@ -7,7 +7,7 @@
 
 namespace fm {
 
-AudioStretcher::AudioStretcher(const QString& path, TimeMap map, AudioMode mode)
+AudioStretcher::AudioStretcher(const Text& path, TimeMap map, AudioMode mode)
     : m_source(path), m_map(std::move(map)), m_mode(mode), m_window(kWindow) {
     for (int i = 0; i < kWindow; ++i) m_window[i] = float(0.5 - 0.5 * std::cos(2 * CV_PI * i / kWindow));
     seek(0);

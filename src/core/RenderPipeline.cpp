@@ -20,7 +20,7 @@ RenderPipeline::RenderPipeline(RenderRequest request) : m_request(std::move(requ
     // A slot can pin an output frame plus its share of source frames and motion fields.
     const size_t luma = size_t(m_reader->width()) * m_reader->height() * (m_reader->layout().bits > 8 ? 2 : 1);
     const size_t perSlot = luma * 4 + 16'000'000;
-    size_t budget = std::min<size_t>(physicalMemoryBytes() / 5, size_t(3) << 30);
+    size_t budget = renderMemoryBudget();
     if (evening.even) budget -= std::min(budget / 2, luma * 3 / 2 * FrameFeed::kMaxHeld);
     m_window = std::clamp<size_t>(budget / perSlot, 6, size_t(threads) * 3);
 

@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#else
 #include <emmintrin.h>
+#endif
 
 namespace fm {
 
@@ -13,6 +17,14 @@ namespace {
 
 constexpr int kPad = 48;   // replicated border, so vectors may point outside the picture
 
+#ifdef __aarch64__
+int sad(const uchar* a, size_t sa, const uchar* b, size_t sb, int block) {
+    uint16x8_t sum = vdupq_n_u16(0);    // 16 rows of 2 x 255 per lane fit
+    if (block == 16) for (int y = 0; y < 16; ++y, a += sa, b += sb) sum = vpadalq_u8(sum, vabdq_u8(vld1q_u8(a), vld1q_u8(b)));
+    else for (int y = 0; y < 8; ++y, a += sa, b += sb) sum = vabal_u8(sum, vld1_u8(a), vld1_u8(b));
+    return int(vaddlvq_u16(sum));
+}
+#else
 int sad(const uchar* a, size_t sa, const uchar* b, size_t sb, int block) {
     __m128i sum = _mm_setzero_si128();
     if (block == 16) {
@@ -26,6 +38,7 @@ int sad(const uchar* a, size_t sa, const uchar* b, size_t sb, int block) {
                                               _mm_loadl_epi64(reinterpret_cast<const __m128i*>(b))));
     return _mm_cvtsi128_si32(sum);
 }
+#endif
 
 int median3(int a, int b, int c) { return std::max(std::min(a, b), std::min(std::max(a, b), c)); }
 

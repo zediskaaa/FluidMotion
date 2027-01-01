@@ -1,7 +1,7 @@
 #pragma once
 #include "Av.h"
+#include "Text.h"
 
-#include <QString>
 #include <vector>
 
 namespace fm {
@@ -12,7 +12,7 @@ class AudioSource {
 public:
     static constexpr int kRate = 48000;
 
-    explicit AudioSource(const QString& path);   ///< throws fm::Error when there is no usable audio
+    explicit AudioSource(const Text& path);   ///< throws fm::Error when there is no usable audio
 
     int channels() const { return m_channels; }
     /// Copies `count` sample frames starting at `first`. Gaps and out-of-range positions are silent.

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "fluidmotion-android",
+  "version": "1.0.0",
+  "builtin-baseline": "989f06315183e19eab89fec6727d81442cc5a413",
+  "dependencies": [
+    { "name": "opencv4", "default-features": false, "features": [ "calib3d", "intrinsics", "thread" ] },
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [ "avcodec", "avformat", "dav1d", "gpl", "swresample", "swscale", "x264", "x265", "zlib" ]
+    }
+  ]
+}

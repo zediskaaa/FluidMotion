@@ -10,7 +10,7 @@ enum class AudioMode { PreservePitch, NaturalPitch, Mute };
 /// uses, so the tracks cannot drift apart, including across speed ramps.
 class AudioStretcher {
 public:
-    AudioStretcher(const QString& path, TimeMap map, AudioMode mode);
+    AudioStretcher(const Text& path, TimeMap map, AudioMode mode);
 
     int channels() const { return m_source.channels(); }
     void seek(double outputSeconds);

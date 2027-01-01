@@ -10,6 +10,10 @@ Requires 64-bit Windows 10 (1809) or later. 8 GB of memory is enough for 1080p, 
 
 Neither the installer nor the program is code-signed, so Windows SmartScreen may ask for confirmation on first run.
 
+### Android
+
+Copy `FluidMotion-Android-1.0.0.apk` to the phone, open it there and allow the installation. It needs Android 10 or later and a 64-bit ARM phone. It is the same engine with a touch interface: speed, trim, keyframes with graph and presets, *Wipe*, *Customize* and exporting several videos. Videos can also be opened with *Share* from the gallery. Exports go on in the background and are saved in `Movies/FluidMotion`.
+
 ## Use
 
 1. Drop a video on the window, or press Ctrl+O.
@@ -83,12 +87,26 @@ If script execution is disabled, prefix a command with `powershell -ExecutionPol
 
 In VS Code, install the recommended extensions. Ctrl+Shift+B builds, F5 debugs, and *Tasks: Run Task* lists the rest. The debug build is unoptimised with full symbols but links the release libraries, which halves the dependency build time.
 
+### Android app
+
+Needs the setup above for vcpkg, a JDK 21, and the Android SDK with NDK 28.2.13676358 and CMake 3.31.6.
+
+```powershell
+scripts\android-deps.ps1 -Abi arm64      # compile FFmpeg and OpenCV for phones; add x64 for the emulator
+cd android
+.\gradlew :app:assembleRelease          # app\build\outputs\apk\release\app-release.apk
+.\gradlew :app:connectedDebugAndroidTest -Pemulator   # render on a device and measure how even the motion is
+```
+
+A release build is signed with the key that `android\signing.properties` names (`file`, `storePassword`, `alias`, `keyPassword`), otherwise with the debug key of the PC. Android only installs an update that has the same key as the version before.
+
 ### Layout
 
 | Path | Contents |
 | --- | --- |
 | `src/core` | Engine: decoding, motion estimation, interpolation, audio, encoding |
 | `src/app` | Qt interface |
+| `android` | Android app: Kotlin interface in `app`, connection to the engine in `native` |
 | `src/cli` | `fluidmotion-cli`, the same engine for scripts (`--help` lists the options) |
 | `tests` | Engine tests and a test that drives the real window |
 | `scripts`, `installer` | Setup, build and packaging |
@@ -118,6 +136,7 @@ On a Ryzen 5 5600G with its integrated graphics, optical flow at *Balanced*, 0.2
 - At very low speeds a sound can start slightly before its picture, by up to 12 ms of source time (about 0.25 s at 0.05x), because pitch-preserving stretching works on short overlapping pieces. *Lower pitch* is exact.
 - 10-bit HEVC on AMD graphics needs driver 23.30 or later. FluidMotion uses the CPU encoder otherwise.
 - HDR video keeps its 10-bit data and colour tags only in HEVC and ProRes. The preview is not tone-mapped.
+- The Android app writes MP4 with H.264 or HEVC only. 10-bit video is encoded by the app itself, which is slower than the encoder of the phone. It was tested in the Android 14 emulator, not yet on a phone.
 
 ## Licences
 

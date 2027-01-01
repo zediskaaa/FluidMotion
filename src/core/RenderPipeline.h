@@ -12,7 +12,7 @@
 namespace fm {
 
 struct RenderRequest {
-    QString path;
+    Text path;
     TimeMap map;
     AVRational fps{ 60, 1 };
     InterpolationSettings interpolation;

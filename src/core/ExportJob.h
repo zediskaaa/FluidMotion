@@ -6,7 +6,7 @@
 namespace fm {
 
 struct ExportSettings {
-    QString input, output;
+    Text input, output;
     TimeMap map;
     AVRational fps{ 60, 1 };
     int width = 0, height = 0;             ///< 0 = as source
@@ -31,10 +31,15 @@ struct ExportResult {
     int64_t sceneCuts = 0;
     bool hardwareDecoder = false;
     std::string encoder;
-    QString warning;                       ///< set when the written file differs from what was asked
+    Text warning;                          ///< set when the written file differs from what was asked
 };
 
-/// Renders and writes one file, then checks it with ffprobe. Blocking. Writes to a temporary name
+/// Renders everything into `path` as it is: the part of an export that is the same on every system.
+/// Returns false when `cancelled` became true. Throws fm::Error.
+bool renderFile(const ExportSettings& settings, const Text& path, bool withAudio, const std::atomic<bool>& cancelled,
+                const std::function<void(const ExportProgress&)>& onProgress, ExportResult& result);
+
+/// Renders and writes one file, then checks it. Blocking. Writes to a temporary name
 /// and renames on success, so a cancelled or failed export never leaves a broken file.
 /// Returns false when `cancelled` became true. Throws fm::Error.
 bool runExport(const ExportSettings& settings, const std::atomic<bool>& cancelled,

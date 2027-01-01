@@ -1,8 +1,8 @@
 #pragma once
 #include "Av.h"
+#include "Text.h"
 #include "Types.h"
 
-#include <QString>
 #include <string>
 #include <vector>
 
@@ -35,7 +35,7 @@ const std::vector<std::string>& hardwareEncoders(VideoCodec codec);
 /// Writes one video track and an optional audio track. finish() must be called for a valid file.
 class Encoder {
 public:
-    Encoder(const QString& path, const EncoderSettings& settings, const EncoderInput& input);
+    Encoder(const Text& path, const EncoderSettings& settings, const EncoderInput& input);
     ~Encoder();
 
     void writeVideo(const FramePtr& frame);

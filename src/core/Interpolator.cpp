@@ -7,7 +7,11 @@
 
 #include <algorithm>
 #include <cmath>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#else
 #include <emmintrin.h>
+#endif
 
 namespace fm {
 
@@ -365,6 +369,33 @@ void intermediateField(const PairMotion& m, float t, int artifactReduction, cv::
 }
 
 /// dst = a + (b - a) * w / 256
+#ifdef __aarch64__
+void mixRow(const uchar* a, const uchar* b, const int16_t* w, uchar* dst, int n, bool deep) {
+    const uint16x8_t full = vdupq_n_u16(256);
+    int x = 0;
+    if (deep) {
+        const auto *sa = reinterpret_cast<const uint16_t*>(a), *sb = reinterpret_cast<const uint16_t*>(b);
+        auto* sd = reinterpret_cast<uint16_t*>(dst);
+        for (; x + 8 <= n; x += 8) {
+            const uint16x8_t va = vld1q_u16(sa + x), vb = vld1q_u16(sb + x), vw = vreinterpretq_u16_s16(vld1q_s16(w + x)), inv = vsubq_u16(full, vw);
+            const uint32x4_t lo = vmlal_u16(vmull_u16(vget_low_u16(va), vget_low_u16(inv)), vget_low_u16(vb), vget_low_u16(vw));
+            const uint32x4_t hi = vmlal_high_u16(vmull_high_u16(va, inv), vb, vw);
+            vst1q_u16(sd + x, vrshrn_high_n_u32(vrshrn_n_u32(lo, 8), hi, 8));
+        }
+        for (; x < n; ++x) sd[x] = uint16_t((sa[x] * (256 - w[x]) + sb[x] * w[x] + 128) >> 8);
+        return;
+    }
+    for (; x + 16 <= n; x += 16) {
+        const uint8x16_t va = vld1q_u8(a + x), vb = vld1q_u8(b + x);
+        const uint16x8_t w0 = vreinterpretq_u16_s16(vld1q_s16(w + x)), w1 = vreinterpretq_u16_s16(vld1q_s16(w + x + 8));
+        // At most 255 * 256, which fits 16 bits.
+        const uint16x8_t lo = vmlaq_u16(vmulq_u16(vmovl_u8(vget_low_u8(va)), vsubq_u16(full, w0)), vmovl_u8(vget_low_u8(vb)), w0);
+        const uint16x8_t hi = vmlaq_u16(vmulq_u16(vmovl_high_u8(va), vsubq_u16(full, w1)), vmovl_high_u8(vb), w1);
+        vst1q_u8(dst + x, vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8));
+    }
+    for (; x < n; ++x) dst[x] = uchar((a[x] * (256 - w[x]) + b[x] * w[x] + 128) >> 8);
+}
+#else
 void mixRow(const uchar* a, const uchar* b, const int16_t* w, uchar* dst, int n, bool deep) {
     const __m128i round = _mm_set1_epi32(128), full = _mm_set1_epi16(256), zero = _mm_setzero_si128();
     const auto mix = [&](__m128i va, __m128i vb, __m128i vw) {
@@ -396,6 +427,7 @@ void mixRow(const uchar* a, const uchar* b, const int16_t* w, uchar* dst, int n,
     }
     for (; x < n; ++x) dst[x] = uchar((a[x] * (256 - w[x]) + b[x] * w[x] + 128) >> 8);
 }
+#endif
 
 void warpPlane(const cv::Mat& a, const cv::Mat& b, const cv::Mat& field, const cv::Mat& share, float t,
                int filter, cv::Mat& dst) {

@@ -21,9 +21,9 @@ AVPixelFormat VideoReader::chooseFormat(AVCodecContext* ctx, const AVPixelFormat
     return AV_PIX_FMT_NONE;
 }
 
-VideoReader::VideoReader(const QString& path, VideoReaderOptions options) : m_path(path), m_options(options) {
+VideoReader::VideoReader(const Text& path, VideoReaderOptions options) : m_path(path), m_options(options) {
     AVFormatContext* raw = nullptr;
-    checkAv(avformat_open_input(&raw, path.toUtf8().constData(), nullptr, nullptr), "Could not open the video");
+    checkAv(avformat_open_input(&raw, utf8(path).c_str(), nullptr, nullptr), "Could not open the video");
     m_input.reset(raw);
     checkAv(avformat_find_stream_info(raw, nullptr), "Could not read the video streams");
     const int index = checkAv(av_find_best_stream(raw, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0), "No video stream");

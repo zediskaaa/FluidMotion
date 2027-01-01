@@ -40,7 +40,7 @@ endif()
 
 add_library(engine STATIC
     src/core/AudioSource.cpp src/core/AudioStretcher.cpp src/core/AutoSettings.cpp src/core/BlockMatcher.cpp src/core/Encoder.cpp
-    src/core/ExportJob.cpp src/core/FrameFeed.cpp src/core/Interpolator.cpp src/core/MediaProbe.cpp src/core/RenderPipeline.cpp src/core/SpeedCurve.cpp
+    src/core/ExportJob.cpp src/core/ExportRender.cpp src/core/FrameFeed.cpp src/core/Interpolator.cpp src/core/MediaProbe.cpp src/core/RenderPipeline.cpp src/core/SpeedCurve.cpp
     src/core/ThreadPool.cpp src/core/TimeMap.cpp src/core/Types.cpp src/core/VideoReader.cpp)
 target_include_directories(engine PUBLIC src/core)
 target_include_directories(engine SYSTEM PUBLIC ${FFMPEG_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})

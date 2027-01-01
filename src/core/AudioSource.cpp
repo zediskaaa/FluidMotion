@@ -7,9 +7,9 @@
 
 namespace fm {
 
-AudioSource::AudioSource(const QString& path) {
+AudioSource::AudioSource(const Text& path) {
     AVFormatContext* raw = nullptr;
-    checkAv(avformat_open_input(&raw, path.toUtf8().constData(), nullptr, nullptr), "Could not open the audio");
+    checkAv(avformat_open_input(&raw, utf8(path).c_str(), nullptr, nullptr), "Could not open the audio");
     m_input.reset(raw);
     checkAv(avformat_find_stream_info(raw, nullptr), "Could not read the audio stream");
     const int video = av_find_best_stream(raw, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);

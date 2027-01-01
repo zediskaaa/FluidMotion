@@ -1,7 +1,12 @@
 #include "ThreadPool.h"
 
 #include <algorithm>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 namespace fm {
 
@@ -44,13 +49,29 @@ void ThreadPool::submit(std::function<void()> task, bool urgent) {
     m_wake.notify_one();
 }
 
+#ifdef _WIN32
+
 void lowerCurrentThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 
-int hardwareThreads() { return std::max(1u, std::thread::hardware_concurrency()); }
-
-size_t physicalMemoryBytes() {
+size_t renderMemoryBudget() {
     MEMORYSTATUSEX status{ sizeof(status) };
-    return GlobalMemoryStatusEx(&status) ? size_t(status.ullTotalPhys) : size_t(8) << 30;
+    const size_t physical = GlobalMemoryStatusEx(&status) ? size_t(status.ullTotalPhys) : size_t(8) << 30;
+    return std::min<size_t>(physical / 5, size_t(3) << 30);
 }
+
+#else
+
+void lowerCurrentThreadPriority() { setpriority(PRIO_PROCESS, gettid(), 5); }   // on Linux this is one thread
+
+/// A phone has no page file: whoever takes too much is closed by the system.
+size_t renderMemoryBudget() {
+    const long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+    const size_t physical = pages > 0 && size > 0 ? size_t(pages) * size_t(size) : size_t(4) << 30;
+    return std::min<size_t>(physical / 8, size_t(3) << 29);
+}
+
+#endif
+
+int hardwareThreads() { return std::max(1u, std::thread::hardware_concurrency()); }
 
 } // namespace fm

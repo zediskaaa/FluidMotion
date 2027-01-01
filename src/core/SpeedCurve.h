@@ -2,6 +2,7 @@
 #include "TimeMap.h"
 
 #include <optional>
+#include <utility>
 
 namespace fm {
 
@@ -24,6 +25,9 @@ public:
     static constexpr double kMinGap = 0.02;     ///< closest distance of two keyframes in seconds
 
     explicit SpeedCurve(double duration = 0) : m_duration(duration) {}
+    /// One that was stored as numbers. Needs one more part than keyframes.
+    SpeedCurve(double duration, std::vector<double> marks, std::vector<SpeedPart> parts)
+        : m_duration(duration), m_marks(std::move(marks)), m_parts(std::move(parts)) {}
 
     double duration() const { return m_duration; }
     const std::vector<double>& marks() const { return m_marks; }

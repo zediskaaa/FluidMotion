@@ -28,6 +28,6 @@ private:
 
 void lowerCurrentThreadPriority();
 int hardwareThreads();
-size_t physicalMemoryBytes();
+size_t renderMemoryBudget();     ///< bytes the frames in flight may take
 
 } // namespace fm
